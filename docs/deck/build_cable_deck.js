@@ -1,4 +1,4 @@
-﻿// Builds docs/deck/cable-insertion-reach-and-click.pptx
+// Builds docs/deck/cable-insertion-reach-and-click.pptx
 // Run: NODE_PATH=<dir with pptxgenjs, react-icons, react, react-dom, sharp> PPTX_SKILL=<pptx skill dir> node build_cable_deck.js
 // Same design system as build_deck.js (C03 kitting deck); background in docs/research/.
 const path = require("path");
