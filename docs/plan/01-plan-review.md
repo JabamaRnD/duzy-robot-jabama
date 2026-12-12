@@ -1,6 +1,6 @@
 # C03 plan review: feasibility, ordering, work packages
 
-Status: **DRAFT for team discussion.** Not in the deck yet. Goes into the PowerPoint only after we agree.
+Status: **In the deck (v2, 2026-12-12).** The open decisions in §11 are on the deck's last slide.
 Inputs: two independent reviews (feasibility/judge review, real2sim research) + `docs/research/`. Written 2026-12-12.
 Time box: **Sat 09:00 → Sun 17:00** (judging 17:30). Day 1 = one complete E2E solution + first demo. Day 2 = finalise, optimise, rehearse.
 
