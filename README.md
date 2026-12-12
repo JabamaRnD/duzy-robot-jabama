@@ -30,31 +30,22 @@ If you cloned without `--recurse-submodules`, the `Hackathon-NvidiaxForgis-Cells
 git submodule update --init
 ```
 
-### 2. Install the cell API
+### 2. Build the environments
 
 ```bash
-cd Hackathon-NvidiaxForgis-CellsAPI
-uv venv .venv --python 3.10
-uv pip install --python .venv/bin/python -e ".[images]"
+scripts/setup.sh
 ```
 
-With plain pip instead:
-
-```bash
-cd Hackathon-NvidiaxForgis-CellsAPI
-python3 -m venv .venv
-.venv/bin/pip install -e ".[images]"
-```
-
-`[images]` adds numpy and opencv, which you need to get camera frames as arrays. `-e` installs the submodule's
-code in place, so pulling a newer version needs no reinstall.
+This builds a separate `.venv` in each Python folder (see [Environments](#environments)). Every one gets the cell API
+with `[images]` (numpy and opencv, which you need to get camera frames as arrays). You can re-run it at any time.
 
 ### 3. Check the cell
 
 This only reads from the cell. **It moves nothing.**
 
 ```bash
-.venv/bin/python examples/check_cell.py --host 192.168.252.29 --token <team token>
+cd Hackathon-NvidiaxForgis-CellsAPI
+uv run examples/check_cell.py --host 192.168.252.29 --token <team token>
 ```
 
 | | |
@@ -69,7 +60,7 @@ the event Wi-Fi or the cell isn't running.
 ### 4. First motion
 
 ```bash
-.venv/bin/python examples/first_steps.py --host 192.168.252.29 --token <team token>
+uv run examples/first_steps.py --host 192.168.252.29 --token <team token>
 ```
 
 It moves the last wrist joint 5° and back, then opens and closes the gripper, each after you type `go`.
@@ -80,6 +71,39 @@ The other examples, in the order you'll use them (`check_cell` → `first_steps`
 `read_episode` → `policy_loop`), are described in the
 [submodule's README](Hackathon-NvidiaxForgis-CellsAPI/README.md) and at
 [cell-api.readthedocs.io](https://cell-api.readthedocs.io).
+
+## Environments
+
+Each Python folder has its own uv environment. Experiments can then use different packages or Python versions
+without breaking each other.
+
+| Folder | Environment | Built from |
+| --- | --- | --- |
+| each submodule with a `pyproject.toml` (now `Hackathon-NvidiaxForgis-CellsAPI/`) | `.venv` there | `uv sync --all-extras` on its own `pyproject.toml`, Python 3.10 (`PYTHON=3.11 scripts/setup.sh` for another) |
+| `experiments/<name>/` | `.venv` there | its own `pyproject.toml` and `uv.lock`, both committed |
+
+Inside a submodule, `uv run examples/check_cell.py ...` works like in an experiment. Its `uv.lock`, `.venv` and
+`.python-version` stay out of git through the submodule's own `.gitignore` and your clone's local exclude file, so
+the submodule never shows up as modified. A submodule added later is picked up by `scripts/setup.sh` automatically.
+
+The repo root has no Python environment. There is no uv workspace either, because a workspace would share one
+lockfile and one `.venv` between all the folders.
+
+**A new experiment:**
+
+```bash
+scripts/new-experiment.sh grasp-vla          # Python 3.10
+scripts/new-experiment.sh isaac-sim 3.11     # or another version
+cd experiments/grasp-vla
+uv add torch                                 # only in this experiment
+CELL_TOKEN=<team token> uv run main.py       # connects to the cell and prints what it has; moves nothing
+```
+
+Every experiment depends on the submodule as an editable path (`../../Hackathon-NvidiaxForgis-CellsAPI`), so all of
+them see the same cell API code. Run `uv run ...` or `uv add ...` inside an experiment's folder: uv uses the nearest
+`pyproject.toml`, which is that experiment's own. `experiments/baseline/` is the plain starting point.
+
+Don't add a `pyproject.toml` at the repo root. Folders without their own `pyproject.toml` would then pick it up.
 
 ## GPU instance (NVIDIA Brev)
 
@@ -130,6 +154,9 @@ Everyone else then runs `git pull && git submodule update`.
 
 ```
 Hackathon-NvidiaxForgis-CellsAPI/   ForgisX cell API (submodule): client, examples, docs
+experiments/<name>/                 one isolated uv project per experiment (baseline/ to start)
+scripts/setup.sh                    builds every environment
+scripts/new-experiment.sh           creates a new experiment
 docs/kitting_description.*          the challenge brief (original .docx and Markdown)
 docs/research/                      notes on the cell API, the NVIDIA stack, defects and hardware
 docs/plan/                          plan review and work packages
