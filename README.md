@@ -30,7 +30,7 @@ git clone --recurse-submodules https://github.com/alfredowh/duzy-robot
 cd duzy-robot
 ```
 
-The repo is private: ask alfredowh to add you as a collaborator. If you cloned without `--recurse-submodules`, run
+To push, ask alfredowh to add you as a collaborator. If you cloned without `--recurse-submodules`, run
 `git submodule update --init`.
 
 ### 2. Build the environments
