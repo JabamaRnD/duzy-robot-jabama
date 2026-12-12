@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Setting the reject line</title>
+<meta name="claude:search" content="An illustrated explainer on calibrating a visual inspection threshold with printed defect parts and synthetic Replicator renders. Drag a threshold slider over a mirrored histogram of good and defective part scores and watch the false accept / false reject table and recall-by-defect-size bars update. Engineering datasheet look in cobalt, black and white.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@600;700&family=Inter:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0a0d18);--ink:light-dark(#0b0d14,#e8ecf8);--mute:light-dark(#4a5164,#a3abc2);--zone:light-dark(#eef2ff,#141a33);--line:light-dark(#d6dbea,#262d4a);--co:light-dark(#1240e0,#6d8cff);--good:light-dark(#8a90a3,#7d8499);--err:light-dark(#e4002b,#ff4d6a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,system-ui,sans-serif;font-weight:700;line-height:1.08;margin:0}
+h1{font-size:clamp(32px,5vw,50px)}
+h2{font-size:clamp(22px,3vw,30px);margin-bottom:10px}
+h3{font-size:18px;margin-bottom:6px}
+p{margin:0 0 12px;max-width:68ch}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.in{max-width:1240px;margin:0 auto}
+header{background:#1240e0;color:#fff}
+header p{color:#dfe6ff;font-size:17px;margin-top:12px}
+.tag{display:inline-block;background:#fff;color:#1240e0;font-weight:600;font-size:13px;padding:3px 10px;border-radius:4px;margin-bottom:14px}
+.zone{background:var(--zone)}
+.scroll{overflow-x:auto}
+svg{display:block;max-width:100%;height:auto}
+.pipe{min-width:760px;width:100%}
+figure{margin:0}
+figcaption{color:var(--mute);font-size:14px;margin-top:8px;max-width:80ch}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:28px;align-items:start}
+.ctl{display:flex;flex-wrap:wrap;align-items:center;gap:14px;margin:6px 0 14px}
+label{font-weight:600}
+input[type=range]{flex:1 1 260px;accent-color:#1240e0;height:44px}
+input[type=range]:focus-visible{outline:3px solid var(--co);outline-offset:2px}
+#tval{font:700 28px/1 "Space Grotesk",sans-serif;color:var(--co);font-variant-numeric:tabular-nums;min-width:4.5ch}
+#chart{width:100%;height:350px}
+.verdict{font-size:17px;font-weight:600;margin:10px 0 0}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:14px;color:var(--mute);font-weight:600}
+td b{font-size:20px;font-family:"Space Grotesk",sans-serif}
+td small{color:var(--mute);display:block;font-size:13px}
+.bad b{color:var(--err)}
+.rows{display:grid;gap:7px}
+.row{display:grid;grid-template-columns:4.5em minmax(0,1fr) 9.5em;gap:10px;align-items:center;font-size:15px}
+.track{height:22px;background:var(--line);border-radius:3px;overflow:hidden}
+.fill{height:100%;background:var(--co)}
+.fill.low{background:var(--err)}
+.row span:last-child{font-variant-numeric:tabular-nums;color:var(--mute);font-size:14px}
+ol.rules{padding-left:1.3em;margin:0}ol.rules li{margin-bottom:10px;max-width:68ch}
+.cmp{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:2px;background:var(--line)}
+.cmp div{background:var(--bg);padding:18px}
+.cmp ul{margin:0;padding-left:1.1em}.cmp li{margin-bottom:6px}
+.note{color:var(--mute);font-size:14px}
+a{color:var(--co)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(max-width:600px){table{font-size:13px}.row{grid-template-columns:3.6em minmax(0,1fr) 7.5em}}
+</style>
+</head>
+<body>
+
+<header class="band"><div class="in">
+  <span class="tag">Proposal for WP C · not agreed yet, so not in the deck</span>
+  <h1>Setting the reject line with defects we know</h1>
+  <p>The inspection gives every part a score. One number, the threshold, decides pass or reject. We set it by scoring parts whose defects we know exactly, real printed ones and Replicator renders, and counting how often each threshold gets it wrong.</p>
+</div></header>
+
+<section class="band"><div class="in">
+  <h2>Two sources of known defects feed one score</h2>
+  <div class="scroll"><figure>
+  <svg class="pipe" viewBox="0 0 1000 392" role="img" aria-label="Printed defect blocks are photographed in the real nest; Replicator renders the same blocks with many defect sizes. Both go through the same scoring, which feeds the threshold and the error table." font-family="Inter,sans-serif" font-size="14" fill="currentColor">
+    <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+    <text x="20" y="26" font-weight="700" font-size="16">Printed defects: real camera, real light</text>
+    <text x="20" y="216" font-weight="700" font-size="16">Replicator renders: synthetic, any size</text>
+
+    <!-- lane 1: printer -->
+    <g transform="translate(24,48)">
+      <rect x="0" y="0" width="100" height="92" rx="6" fill="none" stroke="currentColor" stroke-width="2"/>
+      <rect x="40" y="10" width="20" height="16" fill="currentColor"/><path d="M46 26h8l-4 8z" fill="currentColor"/>
+      <line x1="8" y1="18" x2="92" y2="18" stroke="currentColor" stroke-width="2"/>
+      <rect x="30" y="60" width="40" height="18" fill="var(--good)"/><path d="M62 60h8v8z" fill="var(--bg)"/>
+      <line x1="10" y1="80" x2="90" y2="80" stroke="currentColor" stroke-width="3"/>
+      <text x="50" y="114" text-anchor="middle">3D printer</text>
+      <text x="50" y="132" text-anchor="middle" fill="var(--mute)" font-size="13">4 sizes, 3 of each</text>
+    </g>
+    <line x1="134" y1="94" x2="176" y2="94" stroke="currentColor" stroke-width="2" marker-end="url(#ar)"/>
+    <!-- defect block -->
+    <g transform="translate(190,58)">
+      <path d="M0 0h66l14 14v58h-80z" fill="var(--good)"/>
+      <path d="M66 0l14 14h-14z" fill="var(--co)"/>
+      <text x="40" y="104" text-anchor="middle">chip, short, hole</text>
+      <text x="40" y="122" text-anchor="middle" fill="var(--mute)" font-size="13">size measured</text>
+    </g>
+    <line x1="284" y1="94" x2="326" y2="94" stroke="currentColor" stroke-width="2" marker-end="url(#ar)"/>
+    <!-- nest + backlight + camera -->
+    <g transform="translate(340,40)">
+      <rect x="40" y="0" width="34" height="22" rx="3" fill="currentColor"/><path d="M50 22h14l4 10h-22z" fill="currentColor"/>
+      <path d="M57 34L30 96M57 34L84 96" stroke="var(--mute)" stroke-dasharray="4 4" fill="none"/>
+      <rect x="0" y="98" width="114" height="12" rx="2" fill="#ffd84a" stroke="currentColor"/>
+      <rect x="34" y="82" width="46" height="16" fill="var(--good)"/>
+      <path d="M20 98v-10h8v10M86 98v-10h8v10" fill="none" stroke="currentColor" stroke-width="2"/>
+      <text x="57" y="132" text-anchor="middle">nest + backlight</text>
+      <text x="57" y="150" text-anchor="middle" fill="var(--mute)" font-size="13">≥5 px/mm</text>
+    </g>
+    <line x1="466" y1="94" x2="508" y2="94" stroke="currentColor" stroke-width="2" marker-end="url(#ar)"/>
+    <!-- photo -->
+    <g transform="translate(522,52)">
+      <rect x="0" y="0" width="110" height="80" fill="#fff" stroke="currentColor" stroke-width="2"/>
+      <path d="M20 22h56l14 14v26h-70z" fill="#111"/>
+      <text x="55" y="104" text-anchor="middle">36 photos</text>
+      <text x="55" y="122" text-anchor="middle" fill="var(--mute)" font-size="13">+ 40 of good parts</text>
+    </g>
+
+    <!-- lane 2: STL -->
+    <g transform="translate(24,238)" fill="none" stroke="currentColor" stroke-width="1.5">
+      <path d="M20 20h60v50h-60zM20 20l20-14h60l-20 14M100 6v50l-20 14M20 70l20-14h60M40 6v50"/>
+      <text x="60" y="96" text-anchor="middle" fill="currentColor" stroke="none">our STL</text>
+      <text x="60" y="114" text-anchor="middle" fill="var(--mute)" stroke="none" font-size="13">same file we print</text>
+    </g>
+    <line x1="134" y1="284" x2="176" y2="284" stroke="currentColor" stroke-width="2" marker-end="url(#ar)"/>
+    <!-- defect variants -->
+    <g transform="translate(186,252)">
+      <path d="M0 0h26l4 4v30h-30z" fill="var(--good)"/><path d="M26 0l4 4h-4z" fill="var(--co)"/>
+      <path d="M38 0h20l10 10v24h-30z" fill="var(--good)"/><path d="M58 0l10 10h-10z" fill="var(--co)"/>
+      <path d="M76 0h12l18 18v16h-30z" fill="var(--good)"/><path d="M88 0l18 18h-18z" fill="var(--co)"/>
+      <text x="53" y="64" text-anchor="middle">0.25 – 3 mm</text>
+      <text x="53" y="82" text-anchor="middle" fill="var(--mute)" font-size="13">any edge, any face</text>
+    </g>
+    <line x1="300" y1="284" x2="326" y2="284" stroke="currentColor" stroke-width="2" marker-end="url(#ar)"/>
+    <!-- render scene -->
+    <g transform="translate(340,228)">
+      <rect x="40" y="0" width="34" height="22" rx="3" fill="currentColor"/><path d="M50 22h14l4 10h-22z" fill="currentColor"/>
+      <path d="M57 34L26 96M57 34L88 96" stroke="var(--mute)" stroke-dasharray="4 4" fill="none"/>
+      <rect x="0" y="98" width="114" height="12" rx="2" fill="#ffd84a" opacity=".55" stroke="currentColor"/>
+      <rect x="38" y="80" width="46" height="16" fill="var(--good)" transform="rotate(-4 61 88)"/>
+      <text x="57" y="132" text-anchor="middle">random light, pose,</text>
+      <text x="57" y="150" text-anchor="middle">blur, noise</text>
+    </g>
+    <line x1="466" y1="284" x2="508" y2="284" stroke="currentColor" stroke-width="2" marker-end="url(#ar)"/>
+    <!-- mask -->
+    <g transform="translate(522,242)">
+      <rect x="0" y="0" width="110" height="80" fill="#fff" stroke="currentColor" stroke-width="2"/>
+      <path d="M20 22h62l8 8v32h-70z" fill="#111"/>
+      <text x="55" y="104" text-anchor="middle">600 renders</text>
+      <text x="55" y="122" text-anchor="middle" fill="var(--mute)" font-size="13">+ 400 of good parts</text>
+    </g>
+
+    <!-- merge -->
+    <path d="M640 92C690 92 690 172 722 182" fill="none" stroke="currentColor" stroke-width="2" marker-end="url(#ar)"/>
+    <path d="M640 282C690 282 690 202 722 192" fill="none" stroke="currentColor" stroke-width="2" marker-end="url(#ar)"/>
+    <rect x="726" y="156" width="130" height="62" rx="6" fill="var(--co)"/>
+    <text x="791" y="182" text-anchor="middle" fill="#fff" font-weight="700">same scoring</text>
+    <text x="791" y="202" text-anchor="middle" fill="#fff" font-size="13">deviation in mm</text>
+    <line x1="858" y1="187" x2="884" y2="187" stroke="currentColor" stroke-width="2" marker-end="url(#ar)"/>
+    <g transform="translate(892,150)">
+      <rect x="0" y="40" width="10" height="34" fill="var(--good)"/><rect x="12" y="14" width="10" height="60" fill="var(--good)"/><rect x="24" y="48" width="10" height="26" fill="var(--good)"/>
+      <rect x="52" y="54" width="10" height="20" fill="var(--co)"/><rect x="64" y="36" width="10" height="38" fill="var(--co)"/><rect x="76" y="50" width="10" height="24" fill="var(--co)"/>
+      <line x1="43" y1="4" x2="43" y2="80" stroke="var(--err)" stroke-width="3"/>
+      <text x="44" y="102" text-anchor="middle">threshold</text>
+      <text x="44" y="120" text-anchor="middle">+ FA/FR table</text>
+    </g>
+  </svg>
+  <figcaption>Both sources go through exactly the same code as the live cell. The printed parts tell us the truth about our camera and light; the renders give us hundreds of defects at every size, each with an exactly known size.</figcaption>
+  </figure></div>
+</div></section>
+
+<section class="band zone"><div class="in two">
+  <div>
+    <h2>What the score measures</h2>
+    <p>Under the backlight the block is a black silhouette. We lay the reference outline of that colour's block over it and measure how far the two disagree: the deepest point of the mismatch, in millimetres. A width gauge does the same across the block.</p>
+    <p>Good parts still score a little above zero: print tolerance, edge blur, a pixel of placement. Defects score roughly their size. The threshold sits in the gap between the two.</p>
+  </div>
+  <figure>
+    <svg viewBox="0 0 490 250" role="img" aria-label="A measured silhouette with a chipped corner overlaid on the dashed reference outline; the missing corner is highlighted and its depth is the score." font-family="Inter,sans-serif" font-size="14" fill="currentColor">
+      <rect x="60" y="40" width="300" height="150" fill="#fff" stroke="currentColor" stroke-dasharray="7 5" stroke-width="2"/>
+      <path d="M60 40h250l50 50v100h-300z" fill="#111"/>
+      <path d="M310 40h50v50z" fill="var(--err)"/>
+      <path d="M312 66l23-24" stroke="currentColor" stroke-width="2" marker-end="url(#ar2)"/>
+      <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+      <text x="372" y="62">mismatch</text>
+      <text x="372" y="80" fill="var(--mute)" font-size="13">depth = score</text>
+      <text x="60" y="28" fill="var(--mute)" font-size="13">dashed: reference outline</text>
+      <line x1="60" y1="215" x2="360" y2="215" stroke="currentColor" stroke-width="1.5" marker-end="url(#ar2)" marker-start="url(#ar2)"/>
+      <text x="210" y="238" text-anchor="middle">width gauge: nominal ± 0.5 mm</text>
+    </svg>
+    <figcaption>A 2 mm chip at ≥5 px/mm is about 10 pixels: easy to see. A 0.25 mm chip is about one pixel: below what we can promise.</figcaption>
+  </figure>
+</div></section>
+
+<section class="band"><div class="in">
+  <h2>Move the line and watch the errors</h2>
+  <p>Good parts are drawn above the axis, defective ones below. Bars are renders; dots are the real printed parts, one per photo. Anything right of the line is rejected. Red marks a mistake.</p>
+  <div class="ctl">
+    <label for="th">Reject when score is above</label>
+    <input type="range" id="th" min="0.1" max="1.5" step="0.05" value="0.5">
+    <output id="tval" for="th">0.50 mm</output>
+  </div>
+  <svg id="chart" role="img" aria-label="Mirrored histogram of inspection scores: good parts cluster below about 0.4 mm, defects spread from 0.2 to 3 mm, with the threshold line between them."></svg>
+  <p class="verdict" id="verdict"></p>
+
+  <div class="two" style="margin-top:26px">
+    <div>
+      <h3>The FA/FR table</h3>
+      <table>
+        <thead><tr><th>Source</th><th>False reject: good part thrown out</th><th>False accept: defect goes in the kit</th></tr></thead>
+        <tbody id="tab"></tbody>
+      </table>
+      <p class="note" style="margin-top:10px">False accept is the one that loses points: a bad part in the kit. False reject only costs time: we pick another block.</p>
+    </div>
+    <div>
+      <h3>Defects caught, by size</h3>
+      <div class="rows" id="sizes"></div>
+      <p class="note" style="margin-top:10px">Bars: share of renders rejected. Right: same for printed parts, where we printed that size. This is the answer to the judge's "what about a 2 mm defect?"</p>
+    </div>
+  </div>
+  <p class="note" style="margin-top:18px">The numbers on this page are simulated to show the method, not measurements. We fill in real ones on Saturday evening once the nest, light and printed set exist.</p>
+</div></section>
+
+<section class="band zone"><div class="in two">
+  <div>
+    <h2>How we pick the line</h2>
+    <ol class="rules">
+      <li><b>No false accepts at the size we promise.</b> Pick the size we claim to catch (likely 1 mm). Every printed and rendered defect of that size or larger must be rejected.</li>
+      <li><b>Then keep good parts flowing.</b> Real good parts thrown out should stay under about 5%. That is 2 of 40 photos.</li>
+      <li><b>If both can't hold, reject.</b> When in doubt, the part goes out, and we fix the light or the nest rather than loosen the line.</li>
+      <li><b>Freeze it, and say it.</b> The number goes in the config and on the UI: "rejects ≥ 1 mm, measured on 36 real and 600 rendered defects".</li>
+    </ol>
+  </div>
+  <div>
+    <h2>Check the renders against reality first</h2>
+    <p>Renders are only useful if they score like real parts. Before trusting them, score the 2 mm printed chip and the 2 mm rendered chip. They should agree within about 0.1 mm.</p>
+    <p>Renders are usually too clean: sharper edges, no print lines. If they score lower than reality, add blur and edge noise in Replicator until they match. If they still don't, we set the line on printed parts only and use renders just for the size sweep.</p>
+  </div>
+</div></section>
+
+<section class="band"><div class="in">
+  <h2>Why we need both</h2>
+  <div class="cmp">
+    <div><h3>Printed defects</h3><ul>
+      <li>Real camera, light, print texture: the ground truth.</li>
+      <li>Few: about 12 parts, 4 sizes, 36 photos.</li>
+      <li>Costs printer time and someone placing parts.</li>
+      <li>Alone, they can't say what happens at 0.75 mm or on the edge we didn't print.</li></ul></div>
+    <div><h3>Replicator renders</h3><ul>
+      <li>Hundreds of defects at every size, edge and pose, size known exactly.</li>
+      <li>Same Isaac Sim scene we already build for the picking detector: about 2 extra hours.</li>
+      <li>Slightly cleaner than reality, hence the check above.</li>
+      <li>Shape defects only. Colour specks and scratches need printed parts or AnomalyGen.</li></ul></div>
+  </div>
+  <p class="note" style="margin-top:16px">NVIDIA's own screenshots of Replicator can't be shown in this page. See them in the <a href="https://docs.isaacsim.omniverse.nvidia.com/latest/replicator_tutorials/index.html">Isaac Sim Replicator tutorials</a>.</p>
+</div></section>
+
+<script>
+{
+const rng=s=>()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+const r=rng(7),n=()=>Math.sqrt(-2*Math.log(r()+1e-9))*Math.cos(2*Math.PI*r());
+const rep=(k,f)=>Array.from({length:k},f);
+const goodReal=rep(40,()=>Math.abs(0.15+0.08*n()));
+const goodRen=rep(400,()=>Math.abs(0.12+0.06*n()));
+const SZ=[0.25,0.5,0.75,1,1.5,2,3],PR=[0.5,1,2,3];
+const defReal=PR.flatMap(s=>rep(9,()=>({s,v:Math.max(0,s*0.9+0.1*n())})));
+const defRen=SZ.flatMap(s=>rep(86,()=>({s,v:Math.max(0,s*0.95+0.08*n())})));
+const svg=document.getElementById('chart'),th=document.getElementById('th');
+const XMAX=3.2,BW=0.05,NB=Math.round(XMAX/BW);
+const bins=a=>{const b=new Array(NB).fill(0);a.forEach(v=>b[Math.min(NB-1,Math.floor(v/BW))]++);return b};
+const gB=bins(goodRen),dB=bins(defRen.map(d=>d.v));
+const gMax=Math.max(...gB),dMax=Math.max(...dB);
+const jit=a=>a.map(()=>r());
+const gJ=jit(goodReal),dJ=jit(defReal);
+const pct=(a,b)=>b?Math.round(100*a/b):0;
+function draw(){
+  const t=+th.value,W=svg.clientWidth||800,H=350,L=8,R=8,x=v=>L+(W-L-R)*v/XMAX;
+  const mid=165,hh=95,dotH=26;
+  let s=`<rect x="${x(t)}" y="0" width="${x(XMAX)-x(t)}" height="${H}" fill="var(--zone)"/>`;
+  s+=`<text x="${x(t)+8}" y="16" font-size="13" fill="var(--mute)">reject</text><text x="${x(t)-8}" y="16" font-size="13" fill="var(--mute)" text-anchor="end">accept</text>`;
+  const bw=Math.max(1,x(BW)-x(0)-1);
+  gB.forEach((c,i)=>{if(!c)return;const h=hh*c/gMax,v=i*BW;s+=`<rect x="${x(v)}" y="${mid-h}" width="${bw}" height="${h}" fill="${v+BW/2>t?'var(--err)':'var(--good)'}"/>`});
+  dB.forEach((c,i)=>{if(!c)return;const h=hh*c/dMax,v=i*BW;s+=`<rect x="${x(v)}" y="${mid}" width="${bw}" height="${h}" fill="${v+BW/2<=t?'var(--err)':'var(--co)'}"/>`});
+  goodReal.forEach((v,i)=>{s+=`<circle cx="${x(v)}" cy="${28+gJ[i]*dotH}" r="3.5" fill="${v>t?'var(--err)':'currentColor'}"/>`});
+  defReal.forEach((d,i)=>{s+=`<circle cx="${x(d.v)}" cy="${H-44+dJ[i]*dotH-dotH/2}" r="3.5" fill="${d.v<=t?'var(--err)':'var(--co)'}" stroke="var(--bg)"/>`});
+  s+=`<line x1="${L}" y1="${mid}" x2="${W-R}" y2="${mid}" stroke="currentColor"/>`;
+  for(let v=0;v<=3;v+=0.5)s+=`<text x="${x(v)}" y="${H-4}" font-size="12" fill="var(--mute)" text-anchor="${v===0?'start':'middle'}">${v} mm</text>`;
+  s+=`<text x="${W-R}" y="16" font-size="13" text-anchor="end">good parts above the axis · <tspan fill="var(--co)">defects below</tspan></text>`;
+  s+=`<line x1="${x(t)}" y1="0" x2="${x(t)}" y2="${H}" stroke="var(--err)" stroke-width="3"/>`;
+  svg.setAttribute('viewBox',`0 0 ${W} ${H}`);svg.innerHTML=`<g font-family="Inter,sans-serif" fill="currentColor">${s}</g>`;
+}
+function update(){
+  const t=+th.value;document.getElementById('tval').textContent=t.toFixed(2)+' mm';
+  const fr=a=>a.filter(v=>v>t).length,fa=a=>a.filter(d=>d.v<=t).length;
+  const rows=[['Real photos',fr(goodReal),40,fa(defReal),defReal.length],['Replicator renders',fr(goodRen),400,fa(defRen),defRen.length]];
+  document.getElementById('tab').innerHTML=rows.map(([k,a,A,b,B])=>`<tr><td>${k}</td><td class="${a?'bad':''}"><b>${pct(a,A)}%</b><small>${a} of ${A} good</small></td><td class="${b?'bad':''}"><b>${pct(b,B)}%</b><small>${b} of ${B} defects</small></td></tr>`).join('');
+  let small=null;
+  document.getElementById('sizes').innerHTML=SZ.map(s=>{const ren=defRen.filter(d=>d.s===s),c=ren.filter(d=>d.v>t).length,p=pct(c,ren.length);if(small===null&&p>=99)small=s;const re=defReal.filter(d=>d.s===s);const rt=re.length?`real ${re.filter(d=>d.v>t).length}/${re.length}`:'not printed';return `<div class="row"><span>${s} mm</span><div class="track"><div class="fill${p<99?' low':''}" style="width:${p}%"></div></div><span>${p}% · ${rt}</span></div>`}).join('');
+  const g=fr(goodReal);
+  document.getElementById('verdict').textContent=`At ${t.toFixed(2)} mm: ${g} of 40 real good parts thrown out; ${small===null?'no defect size is caught 99% of the time':`every size from ${small} mm up is caught at least 99% of the time`}.`;
+  draw();
+}
+th.addEventListener('input',update);
+const ro=new ResizeObserver(draw);ro.observe(svg);
+update();
+}
+</script>
+</body>
+</html>
