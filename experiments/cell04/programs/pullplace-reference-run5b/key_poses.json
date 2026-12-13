@@ -1,6 +1,6 @@
 {
  "run_id": "2026-12-12-23-touchup-run5b",
- "source": "experiments/cell04/_tasks/2026-12-12-c03-kitting/01-cell-grasp/part-1/runs/2026-12-12-16-teach-run5",
+ "source": "TASK-realization/_tasks/2026-12-12-c03-kitting/01-cell-grasp/part-1/runs/2026-12-12-16-teach-run5",
  "items": [
   {
    "kind": "pose",

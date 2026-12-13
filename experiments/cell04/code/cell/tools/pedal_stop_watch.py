@@ -2,7 +2,7 @@
 """Interim pedal/SpaceMouse STOP for tests (KIT-ADR-005): streams button events from the cell 04 Jetson over SSH
 and calls cell.stop() on every press of the pedal (KEY_B) or a SpaceMouse button (BTN_0/BTN_1).
 
-    set -a; . ./cell.env   # your own file exporting CELL_HOST and CELL_TOKEN, never committed; set +a
+    set -a; . ~/.config/forgis/cell.env; set +a
     ~/venvs/cell/bin/python pedal_stop_watch.py [--dry]
 
 Logs each press, the time of the stop call and how long cell.stop() took. Not a safety-rated stop: the cell's

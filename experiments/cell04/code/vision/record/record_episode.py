@@ -98,7 +98,7 @@ def default_cell_factory(host=None, token=None, port=5560):
     host = host or os.environ.get("CELL_HOST", "192.168.252.29")
     token = token or os.environ.get("CELL_TOKEN")
     if not token:
-        raise RuntimeError("CELL_TOKEN is not set (set -a; . ./cell.env   # your own file exporting CELL_HOST and CELL_TOKEN, never committed; set +a)")
+        raise RuntimeError("CELL_TOKEN is not set (set -a; . ~/.config/forgis/cell.env; set +a)")
     return lambda: Cell(host, token, port=port, timeout_s=3.0)
 
 

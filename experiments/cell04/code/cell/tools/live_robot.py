@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Live robot view: joint positions, TCP pose and a 3D stick model of the UFactory 850 (moves nothing).
 
-    set -a; . ./cell.env   # your own file exporting CELL_HOST and CELL_TOKEN, never committed; set +a
+    set -a; . ~/.config/forgis/cell.env; set +a
     ~/venvs/cell/bin/python live_robot.py [--hz 5]
 
 Kinematics from the organisers' URDF (cell_description/urdf/uf850.urdf.xacro, joint origins J1..J6).

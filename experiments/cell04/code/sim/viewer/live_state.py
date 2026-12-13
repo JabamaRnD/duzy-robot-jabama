@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write live.json (joints, TCP, mode, gripper) at 2 Hz from the cell: read-only state() and gripper_state() calls.
 
-    set -a; . ./cell.env   # your own file exporting CELL_HOST and CELL_TOKEN, never committed; set +a
+    set -a; . ~/.config/forgis/cell.env; set +a
     ~/venvs/cell/bin/python live_state.py [--hz 2] [--out live.json]
 
 Moves nothing. Tick "live" in the viewer to follow the real arm.
@@ -17,7 +17,7 @@ ap.add_argument("--out", default=str(Path(__file__).resolve().parent / "live.jso
 a = ap.parse_args()
 host, token = os.environ.get("CELL_HOST"), os.environ.get("CELL_TOKEN")
 if not host or not token:
-    raise SystemExit("set CELL_HOST and CELL_TOKEN (set -a; . ./cell.env   # your own file exporting CELL_HOST and CELL_TOKEN, never committed; set +a)")
+    raise SystemExit("set CELL_HOST and CELL_TOKEN (set -a; . ~/.config/forgis/cell.env; set +a)")
 cell = Cell(host, token, timeout_s=5)
 out = Path(a.out)
 while True:

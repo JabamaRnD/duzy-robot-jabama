@@ -4,6 +4,8 @@ Used as `python -m yolox.tools.train -f exp_c02.py ...` ON the Brev instance (ne
 Env: C2_DATA (dataset root, default ~/c02/c2_data), C2_MODEL (s | nano, default s), C2_EPOCHS (default 100), C2_INPUT (default 640).
 Dataset layout (written by merge_coco.py):  <C2_DATA>/annotations/instances_{train,val}.json, <C2_DATA>/{train,val}/<images>
 Deployment size: nano is for a busy Jetson Orin Nano (CPU/RAM shared with the cell); s is the default for accuracy.
+NOTE: the nano branch here sets only depth/width; the official yolox_nano also needs depthwise convs (exps/default/yolox_nano.py), so its
+COCO checkpoint does not load into it. P.T5 used s.
 """
 import os
 
@@ -33,3 +35,14 @@ class Exp(MyExp):
         self.exp_name = "c2_yolox_" + model
         # synthetic + few real frames: keep the strong augmentation on, but no flip (ports are chiral on the board)
         self.flip_prob = 0.0
+
+    # YOLOX's COCODataset defaults to the image folders train2017 / val2017; merge_coco.py and pullout_c2.py write train/ and val/.
+    def get_dataset(self, cache: bool = False, cache_type: str = "ram"):
+        from yolox.data import COCODataset, TrainTransform
+        return COCODataset(data_dir=self.data_dir, json_file=self.train_ann, name="train", img_size=self.input_size,
+                           preproc=TrainTransform(max_labels=50, flip_prob=self.flip_prob, hsv_prob=self.hsv_prob), cache=cache, cache_type=cache_type)
+
+    def get_eval_dataset(self, **kwargs):
+        from yolox.data import COCODataset, ValTransform
+        return COCODataset(data_dir=self.data_dir, json_file=self.val_ann, name="val", img_size=self.test_size,
+                           preproc=ValTransform(legacy=kwargs.get("legacy", False)))

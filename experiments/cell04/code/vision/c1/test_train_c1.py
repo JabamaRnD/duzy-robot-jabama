@@ -71,6 +71,33 @@ class Smoke(unittest.TestCase):
         side = json.loads((pathlib.Path(tmp) / "out" / "c1.json").read_text())
         self.assertEqual(side["stages"], ["grasp", "pre_insert"])
 
+    def test_bench_format_state_head(self):
+        import cv2
+        import train_c1 as t
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        d = tmp / "bench"
+        (d / "cam2").mkdir(parents=True)
+        rng = np.random.RandomState(1)
+        ids = []
+        with open(d / "bench_labels.jsonl", "w") as fh:
+            for i in range(20):
+                cv2.imwrite(str(d / "cam2" / f"{i:06d}.jpg"), (rng.rand(96, 128, 3) * 255).astype(np.uint8))
+                ids.append(f"b-{i:06d}")
+                fh.write(json.dumps({"id": ids[-1], "frame": i, "dx_mm": 1.0, "dy_mm": -1.0, "dz_mm": 0.5, "dyaw_deg": 2.0,
+                                     "state": "FULL" if i % 4 else "EMPTY", "cam2": f"cam2/{i:06d}.jpg", "design": "random"}) + "\n")
+        rows = t.load_bench_rows([d])
+        self.assertEqual(t.scales_from(rows), list(t.DEFAULT_SCALES))
+        tr, va = t.split_by_ids(rows, set(ids[:4]))
+        self.assertEqual(va, [0, 1, 2, 3])
+        self.assertFalse(set(tr) & set(va))
+        model, scales, val, final = t.train(rows, tmp / "out", epochs=1, batch=8, pretrained=False, device="cpu", log=lambda *_: None,
+                                            heldout_ids=set(ids[:4]), strong_aug=True)
+        self.assertIn("state_acc", final)
+        self.assertTrue(t.export_onnx(model, scales, val, tmp / "out", log=lambda *_: None))
+        import onnxruntime as ort
+        names = [o.name for o in ort.InferenceSession(str(tmp / "out" / "c1.onnx"), providers=["CPUExecutionProvider"]).get_outputs()]
+        self.assertEqual(names, ["out", "state"])
+
     def test_photometric_keeps_geometry(self):
         import torch
         import train_c1 as t
@@ -84,6 +111,9 @@ class Smoke(unittest.TestCase):
         self.assertEqual(int(t.photometric(z, torch.Generator().manual_seed(1)).mean((1, 2))[0, 0] > 0), 1)
         col = t.photometric(z, torch.Generator().manual_seed(1)).mean((0, 1, 2))
         self.assertEqual(int(col.argmax()), 3)
+        for seed in range(4):
+            col = t.photometric(z, torch.Generator().manual_seed(seed), strong=True).mean((0, 1, 2))
+            self.assertEqual(int(col.argmax()), 3)
 
 
 if __name__ == "__main__":

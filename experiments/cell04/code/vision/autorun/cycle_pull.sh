@@ -17,13 +17,21 @@ LIFT="env PYTHONPATH=$PYTHONPATH:$PWD/code/vision/servo:$PWD/code/vision $PY -u 
 OPEN="$PY -c \"import os;from cell_api import Cell;c=Cell(os.environ.get('CELL_HOST','192.168.252.29'),os.environ['CELL_TOKEN']);print('open',c.gripper_move(0.1,20))\""
 mkdir -p "$SET"; echo "cycle_pull: $N rounds -> $SET"
 $RH --speed 0.15 --via pre_connector1 || { echo "FAIL: to pre_connector1"; exit 1; }
+# KIT-ADR-012 am.1: no motion while a person or an object is in the work area (cam1, fresh frame); wait up to 60 s, then stop
+clear() { for i in 1 2 3 4 5 6; do $PY code/vision/autorun/workspace_clear.py --save "$SET/cam1/clear_$1_$i.jpg" && return 0; echo "work area not clear before $1 (try $i)"; sleep 8; done; echo "STOP: work area not clear before $1"; return 1; }
 ok=0
 for k in $(seq 1 "$N"); do
   echo "=== ROUND $k/$N ==="
   $PY -u code/vision/autorun/stills_stream.py "$SET" "r${k}_0_hover" || { echo "FAIL round $k: stills"; break; }
   K0=$($PY code/vision/supervisor/cosmos_check.py K0 --cam1 "$SET/cam1/r${k}_0_hover.jpg" --endpoint http://127.0.0.1:8000/v1 --log "$SET/supervisor.jsonl" 2>/dev/null | python3 -c "import sys,json;d=json.load(sys.stdin);print(d['state'] or 'UNSURE', d['votes'])" 2>/dev/null || echo "NO-ANSWER")
   echo "cosmos K0: $K0"
-  case "$K0" in EMPTY*) echo "STOP round $k: Cosmos says the holder is EMPTY: put the plug back"; break ;; esac
+  NUM=$($PY code/vision/solution/runtime/holder_numeric.py "$SET/cam1/r${k}_0_hover.jpg" 2>/dev/null | cut -d' ' -f1)
+  echo "numeric holder: $NUM"
+  # KIT-ADR-008 am.7: the numeric nearest-reference check decides the holder state; Cosmos is logged as a second opinion
+  # (it said EMPTY 5/5 on a frame with the plug clearly in, 2026-12-13 00:45). An empty grasp is still caught by the grip check.
+  [ "$NUM" = "EMPTY" ] && { echo "STOP round $k: numeric says the holder is EMPTY (Cosmos: $K0): put the plug back"; break; }
+  case "$K0" in EMPTY*) echo "NOTE round $k: Cosmos says EMPTY, numeric says $NUM: proceeding, grip check guards" ;; esac
+  clear approach_r$k || break
   eval "$OPEN" || { echo "FAIL round $k: open"; break; }
   $RH --speed 0.15 --via approach1 || { echo "FAIL round $k: approach"; break; }
   $PY -u code/vision/autorun/stills_stream.py "$SET" "r${k}_1_approach1" || true
@@ -39,6 +47,7 @@ else:
 ok=g['grip_detected'] and 0.010<=g['width']<=0.014;print('HOLDING' if ok else 'NOT HOLDING',round(g['width']*1000,1),'mm');sys.exit(0 if ok else 1)
 " || { echo "FAIL round $k: plug not held after pull-out"; break; }
   $PY -u code/vision/autorun/stills_stream.py "$SET" "r${k}_2_lift_up" || true
+  clear putback_r$k || break
   $RH --speed 0.1 --via pull_out grasp1 || { echo "FAIL round $k: put-back"; break; }
   eval "$OPEN" || { echo "FAIL round $k: open after put-back"; break; }
   sleep 1
@@ -46,6 +55,7 @@ ok=g['grip_detected'] and 0.010<=g['width']<=0.014;print('HOLDING' if ok else 'N
   # the wrist singularity, and the controller aborted it on 2026-12-13 00:22)
   $RH --speed 0.05 --via pull_out || { echo "FAIL round $k: slow leave to pull_out"; break; }
   $PY -u code/vision/autorun/stills_stream.py "$SET" "r${k}_3_put_back" || true
+  clear return_r$k || break
   $RH --speed 0.15 --via pre_connector1 || { echo "FAIL round $k: back to pre_connector1"; break; }
   ok=$((ok+1)); echo "ROUND $k OK"
 done

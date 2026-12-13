@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Live view of the cell camera into a folder (moves nothing).
 
-    set -a; . ./cell.env   # your own file exporting CELL_HOST and CELL_TOKEN, never committed; set +a
+    set -a; . ~/.config/forgis/cell.env; set +a
     ~/venvs/cell/bin/python live_view.py [--camera cam1] [--every 1.0] [--keep 20]
 
 Writes <out>/latest.jpg (replaced atomically each tick), a rolling set <out>/frames/<camera>-<HHMMSS>.jpg (last --keep),

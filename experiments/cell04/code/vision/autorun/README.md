@@ -100,3 +100,13 @@ RUN 1: SUCCESS  (dry run: plans only, nothing moved)
 done: 1/1 runs successful; summary /tmp/autorun-dry-1qf1w8fy/README.md
 (dry run: temporary folder /tmp/autorun-dry-1qf1w8fy)
 ```
+
+## Per-operation checks (KIT-ADR-008 am.5): op_check.py, cycle_pull_v2.sh
+`cycle_pull_v2.sh N` = the motions of `cycle_pull.sh`, with `op_check.py` after every operation (proceed / retry / abort, exit 0 / 10 / 20),
+`<set>/ops.jsonl` per check and `<set>/rounds.md` at the end. Checks: `after_approach` (cam2 goal offset in mm with the nominal,
+UNCALIBRATED 3 px/mm unless `local-only/vision/jacobians/approach1.json` exists; view scale; plug between the fingers by template NCC),
+`after_grasp_pull` (gripper 10-14 mm + grip_detected, Cosmos holder EMPTY, column test not UPRIGHT), `after_put_back` / `before_round`
+(numeric upright column test on cam1 at pre_connector1; Cosmos FULL/EMPTY logged as a warning), `after_move` (joint error < 0.05 deg,
+force > 1.5x the set median = warning). Stills come from `op_check.py grab` (waits for 2 new stream frames of both cameras).
+Offline validation on the real frames: `validate_ops.py --out <scratch dir>` (labels and their reasons in the file).
+Tests: `cd code/vision/autorun && ~/venvs/cell/bin/python -m unittest test_op_check`.

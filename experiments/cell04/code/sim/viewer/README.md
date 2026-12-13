@@ -25,7 +25,7 @@ table, robot bench, camera post, task board, cable-end holders, NIC card (port A
 Controls: J1..J6 sliders, a time slider with play (1x to 10x), HOME, a key-pose list (jumps to its time), views Iso/Top/Side/Front/Camera 1, toggles.
 The SFP plug follows the TCP between the grasp (gripper closes, play time 161 s) and the release after the insert (376 s); before it is parked, after it stays in port A.
 
-Live mode: `set -a; . ./cell.env   # your own file exporting CELL_HOST and CELL_TOKEN, never committed; set +a; ~/venvs/cell/bin/python live_state.py` writes `live.json` at 2 Hz (read-only `state()` and
+Live mode: `set -a; . ~/.config/forgis/cell.env; set +a; ~/venvs/cell/bin/python live_state.py` writes `live.json` at 2 Hz (read-only `state()` and
 `gripper_state()`); tick "live" in the page to drive the model from it. The page shows mode and the age of the data.
 
 ## Accuracy notes (details in ../world/README.md)

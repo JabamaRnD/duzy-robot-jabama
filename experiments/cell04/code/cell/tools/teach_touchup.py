@@ -3,7 +3,7 @@
 in freedrive and the pose is overwritten or kept; gripper events run as recorded or with a new width/force. Output = a new run folder in
 the teach format (key_poses.json + trajectory.json + frames/ + code/ + manifest), so replay.py and teach_report.py read it.
 
-    set -a; . ./cell.env   # your own file exporting CELL_HOST and CELL_TOKEN, never committed; set +a
+    set -a; . ~/.config/forgis/cell.env; set +a
     ~/venvs/cell/bin/python teach_touchup.py <source teach run> --name pullplace2
 
 Commands (one per line) at a POSE step:

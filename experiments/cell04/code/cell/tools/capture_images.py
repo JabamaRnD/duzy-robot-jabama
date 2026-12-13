@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Grab camera frames from the cell through cell_api (moves nothing).
 
-    set -a; . ./cell.env   # your own file exporting CELL_HOST and CELL_TOKEN, never committed; set +a
+    set -a; . ~/.config/forgis/cell.env; set +a
     ~/venvs/cell/bin/python capture_images.py --camera cam1 --count 50 --interval 0.5 --label crate
 
 Frames go to TASK-realization/local-only/images/<YYYYmmdd-HHMMSS>-<label>/ (not synced: images are big) as

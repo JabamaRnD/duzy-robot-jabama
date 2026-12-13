@@ -1,15 +1,15 @@
 # 2026-12-12-21-replay-run5
 
-Replay of the taught run `experiments/cell04/_tasks/2026-12-12-c03-kitting/01-cell-grasp/part-1/runs/2026-12-12-16-teach-run5` (KIT-ADR-004), mode key poses.
+Replay of the taught run `TASK-realization/_tasks/2026-12-12-c03-kitting/01-cell-grasp/part-1/runs/2026-12-12-16-teach-run5` (KIT-ADR-004), mode key poses.
 
-- Command line: `replay.py experiments/cell04/_tasks/2026-12-12-c03-kitting/01-cell-grasp/part-1/runs/2026-12-12-16-teach-run5 --speed 0.15 --lin-speed 0.01 --force-limit 1000000 --force-jump 0 --yes`
+- Command line: `replay.py TASK-realization/_tasks/2026-12-12-c03-kitting/01-cell-grasp/part-1/runs/2026-12-12-16-teach-run5 --speed 0.15 --lin-speed 0.01 --force-limit 1000000 --force-jump 0 --yes`
 - Operator: pc2b; PC pc2b-ThinkBook-15-G4-IAP
 - Cell: UFactory_850_3 (label 04), host 192.168.252.29:5560
 - Start / end: 2026-12-12T18:04:48.326+01:00 / 2026-12-12T18:08:14.065+01:00
 - Code: copy in `code/` (`code/VERSION.txt`: git sha 339fd87463e8e70e8a082370e674f3a333ade9bb, dirty True, cell_api 0.4.0)
 - Result: ok
 - Steps: 28 (7 gripper events); polls: 4259 at about 21.4 Hz
-- Recorder episode: UFactory_850_3-20261212-180450 (record_stop: UFactory_850_3-20261212-180450: 199.2 s, kept, success; uploaded to gcs:hackathon-nvidia/UFactory_850_3/UFactory_850_3-20261212-180450/)
+- Recorder episode: UFactory_850_3-20261212-180450 (record_stop: UFactory_850_3-20261212-180450: 199.2 s, kept, success; uploaded to the organisers recorder bucket)
 - Parameters: speed 0.15 rad/s, lin speed 0.01 m/s, servo scale 1, force limit 1e+06 N
 
 Per step:
@@ -46,5 +46,5 @@ Files: `poll_samples.csv` (t_s monotonic since the run start + wall ISO time per
 
 Run it again (someone at the E-stop; dry run first):
 
-    ~/venvs/cell/bin/python experiments/cell04/code/cell/tools/replay.py experiments/cell04/_tasks/2026-12-12-c03-kitting/01-cell-grasp/part-1/runs/2026-12-12-16-teach-run5 --dry-run
-    ~/venvs/cell/bin/python experiments/cell04/code/cell/tools/replay.py experiments/cell04/_tasks/2026-12-12-c03-kitting/01-cell-grasp/part-1/runs/2026-12-12-16-teach-run5
+    ~/venvs/cell/bin/python TASK-realization/code/cell/tools/replay.py TASK-realization/_tasks/2026-12-12-c03-kitting/01-cell-grasp/part-1/runs/2026-12-12-16-teach-run5 --dry-run
+    ~/venvs/cell/bin/python TASK-realization/code/cell/tools/replay.py TASK-realization/_tasks/2026-12-12-c03-kitting/01-cell-grasp/part-1/runs/2026-12-12-16-teach-run5

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Print every change of what the cell exposes about input devices and IO (read-only, moves nothing).
 
-    set -a; . ./cell.env   # your own file exporting CELL_HOST and CELL_TOKEN, never committed; set +a
+    set -a; . ~/.config/forgis/cell.env; set +a
     ~/venvs/cell/bin/python watch_inputs.py [--hz 5]
 
 Watches cell.jog_status() (device, mode, speed, warnings, refused) and state() digital_in / digital_out / mode,

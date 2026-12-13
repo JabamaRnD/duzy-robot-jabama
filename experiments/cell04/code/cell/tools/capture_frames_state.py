@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Record camera frames together with the robot and gripper state, through cell_api (READ ONLY: moves nothing).
 
-    set -a; . ./cell.env   # your own file exporting CELL_HOST and CELL_TOKEN, never committed; set +a
+    set -a; . ~/.config/forgis/cell.env; set +a
     ~/venvs/cell/bin/python capture_frames_state.py --camera cam1 --camera cam2 --interval 2 --label teach
 
 Each tick reads the robot state, the gripper state, one frame per camera and the robot state again, and writes to

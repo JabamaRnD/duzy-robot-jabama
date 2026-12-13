@@ -12,9 +12,14 @@ if s.get("moving"):
     print("stills: the arm is moving, no grab"); sys.exit(3)
 rec = {"tag": tag, "t": time.strftime("%H:%M:%S"), "mode": s["mode"], "tcp_pose": s["tcp_pose"], "position": s["position"],
        "gripper": {k: v for k, v in c.gripper_state().items() if isinstance(v, (int, float, bool)) and v == v}, "source": STREAM}
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import stream_fresh  # noqa: E402  (a frame captured after the stop, not a stale one)
+rec["frames"] = {}
 for cam in ("cam1", "cam2"):
     (out / cam).mkdir(parents=True, exist_ok=True)
-    (out / cam / f"{tag}.jpg").write_bytes(urllib.request.urlopen(f"{STREAM}/{cam}.jpg", timeout=5).read())
+    data, meta = stream_fresh.fresh_jpeg(cam)
+    (out / cam / f"{tag}.jpg").write_bytes(data)
+    rec["frames"][cam] = meta
 with open(out / "stills.jsonl", "a") as f:
     f.write(json.dumps(rec) + "\n")
 print(f"stills {tag}: mode {s['mode']}, tcp mm {[round(v * 1000, 1) for v in s['tcp_pose'][:3]]}, width {rec['gripper'].get('width')}")
