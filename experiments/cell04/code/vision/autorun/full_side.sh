@@ -34,12 +34,12 @@ else:
 ok=g['grip_detected'] and 0.010<=g['width']<=0.014;print('HOLDING' if ok else 'NOT HOLDING',round(g['width']*1000,1),'mm');sys.exit(0 if ok else 1)
 " || fail "plug not held after pull-out"
 stills 2_lift_up
-step 4 side approach; $PY -u code/vision/servo/retreat_home.py --speed 0.15 --via side_w1_retreat side_w2_reorient side_v_above_pre_insert || fail "side approach"
+step 4 side approach; $PY -u code/vision/servo/retreat_home.py --speed 0.15 --via side_w0a_wrist_trade side_w0b_wrist_trade side_w0c_wrist_trade side_w1_retreat side_w1a_reorient side_w1b_reorient side_w2_reorient side_v_above_pre_insert || fail "side approach"
 stills 3_above_pre_insert
 step 5 vertical descent; $PY -u code/vision/servo/move_l_to.py lin_pre_insert --speed 0.01 || fail "vertical descent"
 stills 4_pre_insert
 step 6 insert + release; $REP --from-pose lin_pre_insert --to-pose lin_retreat --yes --speed 0.15 --lin-speed 0.01 --run-dir "$SET/s6-insert" || fail "insert"
 stills 5_after_insert
-step 7 retreat along the side path; $PY -u code/vision/servo/retreat_home.py --speed 0.15 --via side_v_above_pre_insert side_w2_reorient side_w1_retreat start || fail "retreat"
+step 7 retreat along the side path; $PY -u code/vision/servo/retreat_home.py --speed 0.15 --via side_v_above_pre_insert side_w2_reorient side_w1b_reorient side_w1a_reorient side_w1_retreat side_w0c_wrist_trade side_w0b_wrist_trade side_w0a_wrist_trade pre_connector1 start || fail "retreat"
 stills 6_home
 echo "FULL SIDE PASS OK -> $SET"

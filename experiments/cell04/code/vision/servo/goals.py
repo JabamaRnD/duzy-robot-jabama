@@ -87,8 +87,19 @@ def pose_item(kp, name):
     return next(i for i in kp["items"] if i["kind"] == "pose" and i.get("name") == name)
 
 
+def sim_frame_path(program, pose, cam="cam2"):
+    """VISION_BACKEND=sim: the rendered goal frame autorun/refs/sim/goals/<program>/<pose>_<cam>.jpg, or None (KIT-ADR-015 am.1: a render is
+    never compared with a photo of the real cell; a missing sim goal fails closed like a missing teach frame)"""
+    p = TASK_REALIZATION / "code" / "vision" / "autorun" / "refs" / "sim" / "goals" / pathlib.Path(str(program)).name / f"{pose}_{cam}.jpg"
+    return p if p.is_file() else None
+
+
 def frame_path(program, pose, cam="cam2"):
-    """path of the goal frame of the pose in the program's source teach run, or None when it does not exist"""
+    """path of the goal frame of the pose in the program's source teach run, or None when it does not exist; under VISION_BACKEND=sim the
+    rendered sim goal (sim_frame_path)"""
+    import os
+    if (os.environ.get("VISION_BACKEND") or "cell").strip().lower() == "sim":
+        return sim_frame_path(program, pose, cam)
     kp = load_key_poses(program)
     seq = pose_item(kp, pose).get("frame_seq")
     fr = next((f for f in kp.get("frames", []) if f["seq"] == seq), None)

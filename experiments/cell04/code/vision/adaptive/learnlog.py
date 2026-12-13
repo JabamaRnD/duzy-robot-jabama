@@ -33,7 +33,8 @@ def look_labels(looks, tcp_success):
 def append_round(path, rec):
     p = pathlib.Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    rec = {"t": datetime.datetime.now().isoformat(timespec="seconds"), **rec}
+    import backend  # KIT-ADR-015 am.1: every line records its backend; C1 samples keep a source field
+    rec = {"t": datetime.datetime.now().isoformat(timespec="seconds"), "backend": backend.name(), "source": backend.source(), **rec}
     with open(p, "a") as fh:
         fh.write(json.dumps(rec, default=_json_default) + "\n")
     return rec
@@ -67,4 +68,4 @@ def c1_samples(rounds):
     for r in rounds:
         if r.get("outcome") == "success":
             for s in r.get("c1_samples", []):
-                yield r.get("round_id"), s
+                yield r.get("round_id"), {"source": r.get("source", "real"), **s}

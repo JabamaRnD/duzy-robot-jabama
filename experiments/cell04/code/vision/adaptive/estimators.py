@@ -38,7 +38,9 @@ class EstimatorUnavailable(RuntimeError):
     pass
 
 
-SEATED_GOAL = pathlib.Path(__file__).resolve().parent / "refs_seated" / "cam2" / "seated_at_approach1.jpg"
+from common import seated_dir  # noqa: E402
+
+SEATED_GOAL = seated_dir() / "cam2" / "seated_at_approach1.jpg"  # refs_seated, or refs_seated_sim under VISION_BACKEND=sim
 
 
 def load_goal(goal=None, program=PROGRAM):

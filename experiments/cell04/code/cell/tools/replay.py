@@ -63,6 +63,8 @@ ENVELOPE_LIN_DEG = 15.0  # move_l: joints are not linear along a straight TCP li
 SERVO_DEV_DEG = 5.0  # servo: joint away from the commanded sample by more than this
 SERVO_LAG_S = 0.15  # the arm is about 0.1 s behind the servo targets
 LIN_TCP_DEV_M = 0.02  # move_l: TCP farther than this from the straight segment
+MAX_MOVE_L_M = 0.25  # the cell refuses a move_l whose target is more than 0.25 m from the TCP (the SimCell guard has the same rule)
+MOVE_L_PART_M = 0.20  # a longer move_l is split into straight parts of at most this length (margin for the 1-13 mm FK / TCP offsets)
 FORCE_LIMIT_N = 30.0
 FORCE_JUMP_N = 15.0
 SERVO_CAP = 0.5  # rad/s per joint
@@ -177,6 +179,12 @@ def build_key_plan(items, samples, speed, lin_speed, current=None, from_pose=Non
                 raise PlanError(f"pose {it['name']}: no tcp_pose recorded, cannot move_l")
             ls = min(lin_speed, INSERT_SPEED_M_S) if it["name"] == "insert" else lin_speed
             st = _move_step("move_l", it["name"], it, prev_joints, prev_tcp, ls, prev_force, force_at(samples, it))
+            parts = split_move_l(st)
+            if len(parts) > 1:
+                notes.append(f"move_l {it['name']}: {tcp_dist(prev_tcp, it['tcp_pose']) * 1000:.0f} mm > {MAX_MOVE_L_M * 1000:.0f} mm (the cell's "
+                             f"move_l limit): split into {len(parts)} straight parts on the same line")
+                steps.extend(parts[:-1])
+                st = parts[-1]
         else:
             st = _move_step("move_j", it["name"], it, prev_joints, prev_tcp, speed, prev_force, force_at(samples, it))
         steps.append(st)
@@ -194,6 +202,43 @@ def _move_step(kind, name, it, from_joints, from_tcp, speed, f0, f1):
         est = max(abs(a - b) for a, b in zip(from_joints, it["joints"])) / speed + 1.0
     return {"kind": kind, "name": name, "joints": list(it["joints"]), "pose": to_tcp, "speed": speed, "from_joints": list(from_joints),
             "from_tcp": list(from_tcp), "f0": f0, "f1": f1, "est_s": est}
+
+
+def _slerp(q0, q1, f):
+    """quaternion [x, y, z, w] interpolation (shortest arc)"""
+    d = sum(a * b for a, b in zip(q0, q1))
+    if d < 0:
+        q1, d = [-v for v in q1], -d
+    if d > 0.9995:
+        q = [a + f * (b - a) for a, b in zip(q0, q1)]
+    else:
+        th = math.acos(d)
+        s0, s1 = math.sin((1 - f) * th) / math.sin(th), math.sin(f * th) / math.sin(th)
+        q = [s0 * a + s1 * b for a, b in zip(q0, q1)]
+    n = math.sqrt(sum(v * v for v in q))
+    return [v / n for v in q]
+
+
+def split_move_l(st, part_m=MOVE_L_PART_M):
+    """a move_l step longer than MAX_MOVE_L_M -> n straight parts on the same line (position linear, orientation slerp), each at most
+    part_m long; the joints of an inner part are interpolated linearly (an approximation, used for the limit check and the joint envelope
+    only: the cell solves the IK of every part). A step within the limit or without tcp poses comes back unchanged, as [st]."""
+    a, b = st.get("from_tcp") or [], st.get("pose") or []
+    if st["kind"] != "move_l" or len(a) < 7 or len(b) < 7 or tcp_dist(a, b) <= MAX_MOVE_L_M:
+        return [st]
+    n = math.ceil(tcp_dist(a, b) / part_m)
+    out, prev_j, prev_p = [], list(st["from_joints"]), list(a)
+    for k in range(1, n + 1):
+        f = k / n
+        pose = list(b) if k == n else [a[i] + f * (b[i] - a[i]) for i in range(3)] + _slerp(a[3:7], b[3:7], f)
+        q = list(st["joints"]) if k == n else [x + f * (y - x) for x, y in zip(st["from_joints"], st["joints"])]
+        f0 = None if st["f0"] is None or st["f1"] is None else st["f0"] + (k - 1) / n * (st["f1"] - st["f0"])
+        f1 = st["f1"] if k == n or f0 is None else st["f0"] + f * (st["f1"] - st["f0"])
+        part = _move_step("move_l", st["name"] if k == n else f"{st['name']} (part {k}/{n})", {"joints": q, "tcp_pose": pose}, prev_j, prev_p,
+                          st["speed"], f0 if k > 1 else st["f0"], f1)
+        out.append(part)
+        prev_j, prev_p = q, pose
+    return out
 
 
 def interp(ts, ys, t):

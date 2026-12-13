@@ -164,3 +164,84 @@ def guarded_move_l(cell, target, speed, nominal, kind, quality=None, min_quality
         return res
     cell.move_l(list(target), speed)
     return res
+
+
+# ---------------------------------------------------------------- pick of a dropped plug (KIT-ADR-008 amendment 11)
+# The ONLY place where the fingertip floor is lowered. check_target above is unchanged and keeps its floor (table + 10 mm at the fingertips).
+#   lowered floor   fingertips >= max(TABLE_Z, surface_z) + 2 mm, where surface_z is the surface the plug lies on (table, or the board top 12 mm
+#                   above it); the caller passes it. A floor of table + 2 mm alone would let the fingertips into the board top.
+#   granted only    kind "pick", cam2_confirmed True (cam2 saw the plug under the gripper), target within PICK_RADIUS (horizontal) of the
+#                   cam2-confirmed plug xy, commanded TCP speed given and <= PICK_MAX_SPEED_MM_S. Otherwise the normal floor applies.
+#   always          finite pose, inside the workspace box in x / y / z-top, the plug xy inside the box, the tool axis within PICK_MAX_TILT_DEG of
+#                   straight down; the jump from current_pose <= max_jump_m when current_pose is given.
+#   yaw             free about the vertical: the gripper turns to the plug (up to +-90 deg). This is a decision of amendment 11's implementation
+#                   (2026-12-13, vision-servo), logged in the details as yaw_free; check_target's 10 / 30 deg rotation limits do not apply here.
+PICK_RADIUS = 0.030
+PICK_FLOOR_ABOVE_SURFACE = 0.002
+PICK_MAX_SPEED_MM_S = 5.0
+PICK_MAX_TILT_DEG = 20.0
+PICK_MAX_JUMP = 0.25
+
+
+def tool_tilt_deg(pose):
+    """angle between the tool z axis and straight down (base -z)"""
+    x, y, z, w = (float(v) for v in pose[3:7])
+    n = math.sqrt(x * x + y * y + z * z + w * w)
+    x, y, z, w = x / n, y / n, z / n, w / n
+    zz = 1 - 2 * (x * x + y * y)  # R[2, 2]: base z component of the tool z axis
+    return math.degrees(math.acos(max(-1.0, min(1.0, -zz))))
+
+
+def check_pick_target(target_pose, plug_xy, kind="pick", cam2_confirmed=False, surface_z=TABLE_Z, current_pose=None, speed_mm_s=None,
+                      max_jump_m=PICK_MAX_JUMP, box=None):
+    """GuardResult for one target of the recovery pick (above the plug, centring, descent, grasp, backup, lift). See the block comment."""
+    details = {"kind": kind, "target": list(target_pose) if target_pose is not None else None, "plug_xy": list(plug_xy) if plug_xy else None,
+               "cam2_confirmed": bool(cam2_confirmed), "surface_z": surface_z, "speed_mm_s": speed_mm_s, "yaw_free": True}
+    if kind != "pick":
+        return GuardResult(False, [f"check_pick_target is only for kind 'pick', not {kind!r}"], details)
+    if not _finite_pose(target_pose):
+        return GuardResult(False, ["target pose missing, short or not finite"], details)
+    if plug_xy is None or len(plug_xy) < 2 or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in plug_xy[:2]):
+        return GuardResult(False, ["plug xy missing or not finite"], details)
+    if not (isinstance(surface_z, (int, float)) and math.isfinite(surface_z)) or surface_z < TABLE_Z - 1e-9 or surface_z > TABLE_Z + 0.030:
+        return GuardResult(False, [f"surface z {surface_z} not between the table and table + 30 mm"], details)
+    box = box or WORKSPACE_BOX
+    reasons = []
+    x, y, z = (float(v) for v in target_pose[:3])
+    for k, v in (("x", x), ("y", y)):
+        if not box[k][0] <= v <= box[k][1]:
+            reasons.append(f"target {k} {v * 1000:.0f} mm outside the workspace box {tuple(round(b * 1000) for b in box[k])} mm")
+    if z > box["z"][1]:
+        reasons.append(f"target z {z * 1000:.0f} mm above the box top {box['z'][1] * 1000:.0f} mm")
+    for k, v in (("x", plug_xy[0]), ("y", plug_xy[1])):
+        if not box[k][0] <= v <= box[k][1]:
+            reasons.append(f"plug {k} {v * 1000:.0f} mm outside the workspace box: not chased")
+    horiz = math.hypot(x - plug_xy[0], y - plug_xy[1])
+    details["from_plug_mm"] = round(horiz * 1000, 2)
+    lowered = max(TABLE_Z, surface_z) + PICK_FLOOR_ABOVE_SURFACE + FINGERTIP_BELOW_TCP
+    normal = max(box["z"][0], surface_z + FLOOR_MARGIN + FINGERTIP_BELOW_TCP)
+    why_not = []
+    if not cam2_confirmed:
+        why_not.append("cam2 has not confirmed the plug")
+    if horiz > PICK_RADIUS:
+        why_not.append(f"{horiz * 1000:.1f} mm from the plug (radius {PICK_RADIUS * 1000:.0f} mm)")
+    if speed_mm_s is None or not math.isfinite(speed_mm_s) or speed_mm_s > PICK_MAX_SPEED_MM_S:
+        why_not.append(f"speed {speed_mm_s} mm/s not <= {PICK_MAX_SPEED_MM_S}")
+    floor = normal if why_not else lowered
+    details["floor_tcp_z"], details["lowered_floor"] = round(floor, 5), not why_not
+    if z < floor - 1e-9:
+        reasons.append(f"TCP z {z * 1000:.1f} mm below the {'normal' if why_not else 'lowered'} floor {floor * 1000:.1f} mm"
+                       + (f" (lowered floor refused: {'; '.join(why_not)})" if why_not else ""))
+    tilt = tool_tilt_deg(target_pose)
+    details["tilt_deg"] = round(tilt, 2)
+    if tilt > PICK_MAX_TILT_DEG:
+        reasons.append(f"tool axis {tilt:.1f} deg from straight down (limit {PICK_MAX_TILT_DEG:.0f} deg)")
+    if current_pose is not None:
+        if not _finite_pose(current_pose):
+            reasons.append("current pose not finite")
+        else:
+            j = math.dist(target_pose[:3], current_pose[:3])
+            details["jump_mm"] = round(j * 1000, 2)
+            if j > max_jump_m:
+                reasons.append(f"{j * 1000:.1f} mm from the current pose (limit {max_jump_m * 1000:.0f} mm)")
+    return GuardResult(not reasons, reasons, details)

@@ -54,6 +54,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 TASK_ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE.parent))                     # guard.py
 import guard  # noqa: E402  (KIT-ADR-012)
+import backend  # noqa: E402  (KIT-ADR-015 am.1: VISION_BACKEND=cell|sim; the same guard for both)
 
 LANG_KEY = "annotation.human.task_description"
 CAMERAS = ("cam1", "cam2")
@@ -342,13 +343,17 @@ def observation_from_intermediate(inter, episode, step, size_hint=None):
 
 
 def observation_from_cell(host, size):
-    """state and images from the cell (READ ONLY: state(), gripper_state(), image_array()). Token from CELL_TOKEN."""
+    """state and images from the cell (READ ONLY: state(), gripper_state(), image_array()). Token from CELL_TOKEN.
+    Backend sim (KIT-ADR-015 am.1): the SimCell (SIM_HOST / SIM_PORT), `host` is ignored."""
     sys.path.insert(0, str(TASK_ROOT / "code" / "cell" / "forgisx-cell-api"))
     from cell_api import Cell
-    token = os.environ.get("CELL_TOKEN")
-    if not token:
-        raise SystemExit("set CELL_TOKEN (never put the token in a file)")
-    cell = Cell(host, token)
+    if backend.is_sim():
+        cell = backend.cell(timeout_s=30.0)
+    else:
+        token = os.environ.get("CELL_TOKEN")
+        if not token:
+            raise SystemExit("set CELL_TOKEN (never put the token in a file)")
+        cell = Cell(host, token)
     st = cell.state()
     imgs = {c: preprocess_image(cell.image_array(c), size) for c in CAMERAS}
     return imgs, np.asarray(st["position"][:6], float), float(cell.gripper_state()["width"]), list(st.get("tcp_pose") or [])
@@ -376,7 +381,9 @@ def main(argv=None):
     ap.add_argument("--checkpoint-id")
     ap.add_argument("--max-joint-rmse-deg", type=float)
     ap.add_argument("--max-gripper-rmse-m", type=float)
+    backend.add_cli(ap)
     a = ap.parse_args(argv)
+    backend.apply_cli(a)
 
     if a.allow_closed_loop:
         gate = OpenLoopGate(a.open_loop_report, a.checkpoint_id, a.max_joint_rmse_deg, a.max_gripper_rmse_m)
@@ -397,7 +404,7 @@ def main(argv=None):
         if not a.episode:
             ap.error("--episode is required with --intermediate")
         imgs, q, w, truth = observation_from_intermediate(a.intermediate, a.episode, a.step)
-    elif a.cell:
+    elif a.cell or backend.is_sim():
         imgs, q, w, tcp = observation_from_cell(a.cell, a.size)
         tcp = tcp or None
     else:
@@ -408,13 +415,14 @@ def main(argv=None):
     dt = time.time() - t0
     jc, gc = np.asarray(act["joints"])[0], np.asarray(act["gripper"])[0][:, 0]
     print(f"answered in {dt:.2f} s: joints {jc.shape} gripper {gc.shape}")
-    res = guard_chunk(jc, gc, q, default_fk(), tcp, a.max_width, a.max_joint_step_deg, a.execute, report_path=a.reject_log)
+    res = guard_chunk(jc, gc, q, default_fk(), tcp, a.max_width, a.max_joint_step_deg, a.execute, report_path=a.reject_log,
+                      source=f"policy_client[{backend.name()}]")
     print("guard: " + ("every point passed" if res.ok else "CHUNK DROPPED: " + " | ".join(res.reasons)))
     if truth is not None:
         n = min(len(truth), len(jc))
         print(f"rmse vs the recorded next {n} actions: joints {np.degrees(np.sqrt(((jc[:n] - truth[:n, :6]) ** 2).mean(0))).round(2)} deg")
     if a.out:
-        np.savez(a.out, joints=jc, gripper=gc, guard_ok=res.ok)
+        np.savez(a.out, joints=jc, gripper=gc, guard_ok=res.ok, backend=backend.name(), source=backend.source())
     return 0 if res.ok else 5
 
 

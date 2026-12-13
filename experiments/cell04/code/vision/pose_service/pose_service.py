@@ -31,10 +31,12 @@ import urllib.request
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import estimators as E  # noqa: E402
+sys.path.append(str(HERE.parent))  # appended: code/vision/pose_service (the package) must not shadow this module
+import backend  # noqa: E402  (KIT-ADR-015 am.1: VISION_BACKEND=cell|sim)
 import poses as P  # noqa: E402
 
 SCHEMA = "pose-service/1"
-STREAM = os.environ.get("CAM_STREAM", "http://127.0.0.1:8091")
+STREAM = backend.stream_url()
 CAMS = ("cam1", "cam2")
 JSONL_MAX_BYTES = 50 * 1024 * 1024
 
@@ -106,7 +108,7 @@ class PoseService:
         self.stream = stream
         self.cell = ReadOnlyCell(cell) if cell is not None and not isinstance(cell, ReadOnlyCell) else cell
         self.estimators = estimators if estimators is not None else E.default_estimators()
-        self.out_dir = pathlib.Path(out_dir) if out_dir else E.main_local_only() / "vision" / "pose"
+        self.out_dir = pathlib.Path(out_dir) if out_dir else E.main_local_only() / "vision" / ("pose" + backend.state_dir_suffix())
         self.poses = key_poses if key_poses is not None else P.load_key_poses()
         self.tol_deg, self.min_robot_s = tol_deg, min_robot_s
         self.cosmos = cosmos
@@ -187,7 +189,7 @@ class PoseService:
         recs = []
         for f in new:
             recs.append(self._process(f, robot, match, winner))
-        doc = {"schema": SCHEMA, "updated_t": round(time.time(), 3), "winner_cam2": winner,
+        doc = {"schema": SCHEMA, "updated_t": round(time.time(), 3), "backend": backend.name(), "winner_cam2": winner,
                "service": {"pid": os.getpid(), "started_t": round(self.started_t, 3), "stream": getattr(self.stream, "base", None),
                            "cosmos": self.cosmos is not None},
                "cams": dict(self.latest.get("cams", {}))}
@@ -269,7 +271,7 @@ class PoseService:
                 os.replace(p, p.with_name("estimates.1.jsonl"))
             with open(p, "a") as fh:
                 for r in recs:
-                    fh.write(json.dumps(r, allow_nan=False, default=str) + "\n")
+                    fh.write(json.dumps({"backend": backend.name(), **r}, allow_nan=False, default=str) + "\n")
         except OSError:
             self.stats_counters["errors"] += 1
 
@@ -337,7 +339,7 @@ def make_server(service, host="127.0.0.1", port=8095):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--stream", default=STREAM)
+    ap.add_argument("--stream", default=None, help="frame stream (default: the backend's, Jetson 8091 or SimCell 8092)")
     ap.add_argument("--out", help="output dir (default <main checkout>/TASK-realization/local-only/vision/pose)")
     ap.add_argument("--port", type=int, default=8095)
     ap.add_argument("--poll", type=float, default=0.25)
@@ -347,19 +349,21 @@ def main(argv=None):
     ap.add_argument("--no-cell", action="store_true", help="no robot state (pose stays none)")
     ap.add_argument("--c1-threads", type=int, default=2)
     ap.add_argument("--duration", type=float, help="stop after S seconds (smoke test)")
+    backend.add_cli(ap)
     a = ap.parse_args(argv)
+    backend.apply_cli(a)
+    a.stream = a.stream or backend.stream_url()
     cell = None
     if not a.no_cell:
-        if not os.environ.get("CELL_TOKEN"):
+        if not backend.is_sim() and not os.environ.get("CELL_TOKEN"):
             print("pose_service: no CELL_TOKEN in env; running without robot state (pose none)", flush=True)
         else:
-            from cell_api import Cell
-            cell = Cell(os.environ.get("CELL_HOST", "192.168.252.29"), os.environ["CELL_TOKEN"], timeout_s=2.0)
+            cell = backend.cell(timeout_s=2.0)
     cosmos = E.CosmosWorker(a.cosmos_period) if a.cosmos else None
     svc = PoseService(Stream(a.stream), cell=cell, estimators=E.default_estimators(a.c1_threads), out_dir=a.out, cosmos=cosmos,
                       min_robot_s=a.min_robot_s)
     srv = make_server(svc, port=a.port)
-    print(f"pose_service: stream {a.stream}, out {svc.out_dir}, http://127.0.0.1:{a.port}/latest, cell {'yes' if cell else 'no'}, "
+    print(f"pose_service: backend {backend.name()}, stream {a.stream}, out {svc.out_dir}, http://127.0.0.1:{a.port}/latest, cell {'yes' if cell else 'no'}, "
           f"cosmos {'yes' if cosmos else 'no'}", flush=True)
     try:
         svc.run(a.poll, a.duration)

@@ -14,6 +14,18 @@ One round (program programs/pullplace-reference-j6short):
   -> put back: move_j pull_out_corrected, grasp_corrected (slow) -> open -> slow joint leave to pull_out_corrected
   -> stills, VLM holder FULL (+ op_check after_putback) -> hover
   -> learnlog line (rounds.jsonl, C1 samples) + prior update (success) or failure log; every N successful rounds retrain.sh in the background.
+Put-back diagnostics (root cause 2026-12-13, action 1): stills S1-S6 (fresh cam1 + cam2 + gripper width, currents, tracking; up to 3
+grabs, a missing still is marked missing and never passes), the S1 cam2 frame as the held-plug reference (S2 / S3 plug shift in px and
+mm), an advisory jam indication at the seat (currents / tracking vs the approach1 baseline; the TCP check decides), a fail-closed release
+(no estimate after 3 grabs = abort, never proceed), an alignment that stops chasing noise (accept < 0.5 mm, stop when a step does not
+reduce the error, seat at the best pose; best > 2 mm = hard fail holding), and after a put-back hard fail with the plug not held a slow
+leave to above the holder and a path-checked hover (am.11 addition). --no-align seats at the grasp total; --diagnose = one round,
+--no-align, all stills, no retrain, no prior update.
+--to-port (KIT-ADR-008 am.13): the same grasp and pull to lift_up_corrected, then instead of the put-back: the side-approach vias
+(side_approach.json, KIT-ADR-004 am.6) to lin_pre_insert above Port A (every waypoint through guard.check_target, every joint segment
+through swept_ok, all planned before the first motion; workspace check before each segment; free segments 0.15 rad/s, the segment at the
+port 0.05; the grip watched during every move, a loss stops the arm where it is), stop, fresh stills, op at_pre_insert, then the reverse
+vias to lift_up_corrected and the hover with the plug still held. NO insert motion. The put-back is a separate step (--resume putback).
 Replay from approach1 is not used after a correction: it would move to the taught joints first.
 
 Decisions (KIT-ADR-008 am.5): HARD fail (stop the cycle): guard reject, plan not OK, a move that fails or stops, not ready, plug not held after
@@ -50,6 +62,7 @@ import guard  # noqa: E402
 import align  # noqa: E402
 import learnlog  # noqa: E402
 from cells import FakeCell, FileFrames, OpCheckFrames, StreamFrames, monitored_move_j  # noqa: E402
+import backend  # noqa: E402  (KIT-ADR-015 am.1: VISION_BACKEND=cell|sim; folders and log lines carry it)
 from checks import CosmosVLM, NoVLM, OpCheck, combine  # noqa: E402
 from prior import Prior, record_failure  # noqa: E402
 
@@ -62,6 +75,14 @@ JOINT_ERR_MAX_DEG = 0.1
 SPEED = {"hover": 0.25, "approach": 0.2, "correct": 0.05, "jacobian": 0.03, "pull": 0.1, "lift": 0.1, "putback": 0.1, "seat": 0.05,
          "leave": 0.05}
 JAC_STEP_MM = 2.0
+PRE_INSERT = "lin_pre_insert"
+PORT_SPEED = {"free": 0.15, "approach": 0.05}   # KIT-ADR-008 am.13: carried free segments <= 0.15 rad/s, the segment at the port 0.05
+SWEPT_MARGIN_M = 0.005
+CABLE_WIND_MAX_DEG = 120.0   # KIT-ADR-004 am.7: a carried joint segment that turns any joint more than this winds the plug's fibre: reject
+MAX_STILL_GRABS = 3
+JAM_FORCE_N = 5.0    # ASSUMED (never measured on this arm): S3 vs S1 TCP force difference that flags a jam
+S5_DELAY_S = 3.0     # S5: the seat with the gripper open, this long after S4
+GRIP_BAD_READS = 2   # consecutive bad gripper answers before a carried move is stopped
 MAX_ALIGN_STEPS, MAX_SEAT_TRIES, MAX_REGRASPS = 4, 2, 2
 WORKSPACE_CLEAR = C.VISION / "autorun" / "workspace_clear.py"
 RUNS = C.TASK / "_tasks/2026-12-12-c03-kitting/01-cell-grasp/part-1/runs"
@@ -97,6 +118,8 @@ class Round:
         self.T = taught or C.taught_poses(cfg.get("program", C.PROGRAM))
         self.dry = bool(cfg.get("dry_run"))
         self.aligner = cfg.get("aligner")
+        self.stage = None        # "putback" while the put-back stage runs (a hard fail there may leave the plug on the table)
+        self.no_recover = False  # set before a hard fail whose plug is NOT on the table (it hangs on the open gripper)
 
     # ---------------------------------------------------------------- records
     def op(self, name, decision, evidence, source="builtin"):
@@ -105,7 +128,8 @@ class Round:
         self.log(f"  op {name}: {decision.upper()} ({source}) {json.dumps(evidence, default=str)[:300]}")
         if self.cfg.get("ops_path"):
             with open(self.cfg["ops_path"], "a") as fh:  # adaptive_ops.jsonl (op_check keeps ops.jsonl)
-                fh.write(json.dumps({"t": datetime.datetime.now().isoformat(timespec="seconds"), "round": self.k, **rec}, default=str) + "\n")
+                fh.write(json.dumps({"t": datetime.datetime.now().isoformat(timespec="seconds"), "round": self.k, "backend": backend.name(), **rec},
+                                    default=str) + "\n")
         return decision
 
     @property
@@ -128,7 +152,7 @@ class Round:
         return d
 
     # ---------------------------------------------------------------- motion
-    def move(self, label, q, speed, plan=None):
+    def move(self, label, q, speed, plan=None, watch=None, trace=None):
         if plan is not None:
             self.log("  plan " + correct.describe(label, plan))
             self.rec["plans"].append({"label": label, "used": plan["used"], "dq_deg": plan["dq_deg"], "pred_err_mm": plan["pred_err_mm"],
@@ -140,9 +164,9 @@ class Round:
                 raise HardFail(f"{label}: plan not OK: {'; '.join(plan['reasons'])}")
         else:
             self.log(f"  move_j {label} (taught joints) at {speed} rad/s")
-        r = monitored_move_j(self.cell, q, speed, sleep=self.sleep)
+        r = monitored_move_j(self.cell, q, speed, sleep=self.sleep, watch=watch, trace=trace)
         self.rec["moves"].append({"label": label, "speed": speed, "q_target": [float(v) for v in q], **{k: r.get(k) for k in (
-            "ok", "reason", "q_before", "q_after", "joint_err_deg", "secs")}})
+            "ok", "reason", "q_before", "q_after", "joint_err_deg", "secs", "stopped_by_watch")}})
         if not r["ok"]:
             raise HardFail(f"{label}: {r['reason']}")
         if r["joint_err_deg"] > JOINT_ERR_MAX_DEG:
@@ -311,11 +335,14 @@ class Round:
         return self._guarded(k, self._run)
 
     def new_rec(self, k):
+        self.no_recover = False
+        self.s1_cam2, self.pb_at, self._pb_above = None, None, None
         self.rec = {"round_id": f"{pathlib.Path(str(self.cfg.get('set'))).name}/r{k}", "round": k, "set": str(self.cfg.get("set")),
                     "estimator": {"name": self.est.name, "ref": self.est.ref, "goal": self.est.goal_path, "calibrated": self.est.calibrated,
                                   "notes": self.est.notes},
                     "prior_before": self.prior.to_dict(), "looks": [], "corrections": [], "plans": [], "moves": [], "grip": [], "ops": [],
-                    "vlm": {}, "workspace": [], "putback": {"align": [], "seat": [], "release": []}, "dry_run": self.dry}
+                    "vlm": {}, "workspace": [], "putback": {"align": [], "seat": [], "release": []}, "stills": [], "dry_run": self.dry,
+                    "diagnose": bool(self.cfg.get("diagnose")), "no_align": bool(self.cfg.get("no_align"))}
         return self.rec
 
     def _guarded(self, k, body):
@@ -331,7 +358,58 @@ class Round:
             # motion anomaly, by monitored_move_j itself (envelope, mode, move_j error).
             self.rec["outcome"], self.rec["reason"] = "hard_fail", str(e)
             self.log(f"HARD FAIL round {k}: {e} (the arm stands where it is; resume: --resume putback when the plug is held)")
+            if self.stage == "putback":
+                self.retreat_after_putback()   # the plug not held: never wait stuck at the seat (am.11 addition)
+                if not self.no_recover and self.cfg.get("recover_plug", True):
+                    self.recover_after_putback()
+        finally:
+            self.stage = None
         return self.rec
+
+    # ---------------------------------------------------------------- KIT-ADR-008 am.11: a failed put-back with the plug no longer held
+    def recover_after_putback(self):
+        """called on a hard fail of the put-back stage: gripper still holding -> the old path (hard fail, --resume putback); not holding ->
+        recover_plug.Recovery (locate, pick, lift, hand-over or park). The round stays a failure unless the recovery put the plug back."""
+        try:
+            g = self.cell.gripper_state()
+        except Exception as e:  # noqa: BLE001
+            self.log(f"  recovery: gripper_state failed ({e}): no recovery")
+            return None
+        if grip_ok(g):
+            self.log("  recovery: the plug is still held: no pick-up needed (resume with --resume putback)")
+            return None
+        r = self.run_recovery()
+        self.rec["recovery"] = {kk: v for kk, v in r.items() if kk not in ("descent",)} | {"descent_steps": len(r.get("descent", []))}
+        if r.get("outcome") == "put_back":
+            self.rec["outcome"], self.rec["reason"] = "recovered", f"{self.rec['reason']}; recovered: {r.get('reason')}"
+        else:
+            self.rec["reason"] = f"{self.rec['reason']}; recovery {r.get('outcome')}: {r.get('reason')}"
+        return r
+
+    def run_recovery(self):
+        import recover_plug
+        cfg = {"program": self.cfg.get("program", C.PROGRAM), "dry_run": self.dry, "cam1_pose": self.cfg.get("cam1_pose"),
+               "handover": self.handover_putback, "held_ref": getattr(self.aligner, "held", None)}
+        cfg.update(self.cfg.get("recover_cfg") or {})
+        rec = recover_plug.Recovery(self.cell, self.grab, cfg, log=self.log, fk=self.fk, taught=self.T, sleep=self.sleep,
+                                    clear=self.clear, **(self.cfg.get("recover_kw") or {})).run()
+        return rec
+
+    def handover_putback(self):
+        """the recovered plug, held along the tool axis, into the vision-aligned put-back (pull_out Jacobian, alignment, seat, release)"""
+        gp = self.rec.get("_grasp_plan") or self.plan_total(self.prior.start_correction(), from_here=False)
+        sub = {"outcome": None, "reason": None}
+        saved = self.no_recover
+        self.no_recover = True   # no second recovery from inside the hand-over
+        try:
+            pull = self.plan_transfer(C.PULL, gp)
+            self.putback_and_finish(gp, pull)
+            sub.update(outcome="success", reason="put back")
+        except (HardFail, SoftFail) as e:
+            sub.update(outcome="hard_fail", reason=str(e))
+        finally:
+            self.no_recover = saved
+        return sub
 
     def _recover_soft(self):
         """soft fail: open, leave along the plug axis to pull_out (corrected when known), hover"""
@@ -341,7 +419,7 @@ class Round:
             if gp is not None:
                 pp = self.plan_transfer(C.PULL, gp)
                 self.move("leave to pull_out_corrected (soft fail)", pp["q_target"], SPEED["leave"], pp)
-            self.move("hover (soft fail)", self.T[C.HOVER]["joints"], SPEED["hover"])
+            self.safe_hover("hover (soft fail)")
         except HardFail as e:
             self.rec["outcome"], self.rec["reason"] = "hard_fail", f"recovery after a soft fail: {e}"
             self.log(f"HARD FAIL during the soft-fail recovery: {e}")
@@ -370,7 +448,9 @@ class Round:
         p0 = self.plan_total(desired, from_here=False)
         self.rec["prior_start"] = p0["used"]
         self.clear("approach")
-        self.move("approach1 + prior", p0["q_target"], SPEED["approach"], p0)
+        tr = []
+        self.move("approach1 + prior", p0["q_target"], SPEED["approach"], p0, trace=tr)
+        self.rec["baseline"] = {"move": self.trace_summary(tr), "move_label": "approach1 + prior"}
         total = p0["used"]
 
         if self.est.name == "goal_image" and not self.est.calibrated and self.cfg.get("measure_jacobian", True):
@@ -406,16 +486,22 @@ class Round:
                          {"width_mm": round((g.get("width") or 0) * 1000, 1), "grip_detected": g.get("grip_detected")})
         if d != "proceed":
             raise SoftFail(f"after_grasp: width {g.get('width')}, detected {g.get('grip_detected')}")
+        f1, e1 = self.still(1, "approach1_closed")   # fingers closed, the plug still seated: the held-plug reference
+        self.s1_cam2 = f1.get("cam2_bgr")
+        self.rec["baseline"]["standstill"] = e1.get("sensors")
 
         pull = self.plan_transfer(C.PULL, grasp_plan)
         lift = self.plan_transfer(C.LIFT, grasp_plan)
         self.rec["pull_total"], self.rec["lift_total"] = pull["used"], lift["used"]
         self.clear("pull-out")
         self.move("pull_out_corrected", pull["q_target"], SPEED["pull"], pull)
+        f2a, _ = self.still(2, "pull_out")
+        self.rec.setdefault("held_plug", {})["S2_pull_out"] = self.held_shift(f2a, "S2 pull_out")
         self.move("lift_up_corrected", lift["q_target"], SPEED["lift"], lift)
         g = self.cell.gripper_state()
         self.rec["grip"].append({"label": "after pull", "width": g.get("width"), "grip_detected": g.get("grip_detected")})
-        fr["f2"] = self.grab(f"r{k}_2_lift_up")
+        fr["f2"], _ = self.still(2, "lift_up")
+        self.rec["held_plug"]["S2_lift_up"] = self.held_shift(fr["f2"], "S2 lift_up")
         ev = {"width_mm": round((g.get("width") or 0) * 1000, 1), "grip_detected": g.get("grip_detected")}
         if self.oc_on:
             def regrab2():
@@ -430,11 +516,19 @@ class Round:
         if d != "proceed":
             raise HardFail(f"after_grasp_pull: {d}: holding {grip_ok(g)}")
 
+        if self.cfg.get("insert"):   # KIT-ADR-008 am.14: the Port A insert as an adaptive stage (insert_stage.py)
+            import insert_stage
+            insert_stage.PortInsert(self).run(grasp_plan, pull)
+            return
+        if self.cfg.get("to_port"):
+            self.to_port_and_back(grasp_plan)
+            return
         self.putback_and_finish(grasp_plan, pull)
 
     def putback_and_finish(self, grasp_plan, pull):
         """the put-back stage (am.9), hover, after_put_back, and the round's totals"""
         k, fr = self.k, {}
+        self.stage = "putback"
         self.clear("put-back")
         self.put_back(grasp_plan, pull)
         self.clear("return to hover")
@@ -455,6 +549,129 @@ class Round:
         if d != "proceed":
             raise HardFail(f"after_put_back: {d} (the plug may not be back upright)")
 
+        succ = grasp_plan["target_tcp"]
+        self.rec["grasp_tcp"] = succ
+        self.rec["total"] = C.correction_between(self.T[C.LOOK]["tcp_pose"], succ)
+        self.rec["c1_samples"] = learnlog.look_labels(self.rec["looks"], succ)
+
+    # ---------------------------------------------------------------- KIT-ADR-008 am.13: carry the held plug to Port A pre-insert and back
+    def side_path(self):
+        """[(name, joints, tcp_pose or None)] lift_up -> side-approach vias (KIT-ADR-004 am.6) -> lin_pre_insert; the vias through the
+        reader of servo/retreat_home.py (side_approach.json next to key_poses.json); a via has no taught TCP (FK-anchored below)"""
+        from servo import retreat_home
+        kp = retreat_home.poses(C.program_dir(self.cfg.get("program", C.PROGRAM)) / "key_poses.json")
+        vias = [(n, v["joints"][:6], None) for n, v in kp.items() if "tcp_pose" not in v]
+        if not vias:
+            raise HardFail("to-port: no side_approach.json vias in the program (KIT-ADR-004 am.6)")
+        return vias + [(PRE_INSERT, self.T[PRE_INSERT]["joints"], self.T[PRE_INSERT]["tcp_pose"])]
+
+    def plan_segments(self, q_start, tcp_start, targets, speeds):
+        """every waypoint through guard.check_target (box, finite pose) and every joint segment through swept_ok (TCP inside the box in
+        x / y and never below the lower of its two ends - 5 mm) and the cable-wind limit (no joint turns more than CABLE_WIND_MAX_DEG in one
+        carried segment); all planned before any motion. -> [segment dict]"""
+        import recover_plug as RP
+        segs, q0, z0 = [], list(q_start), float(tcp_start[2])
+        for (name, q1, tcp), sp in zip(targets, speeds):
+            A = RP.anchor_of(self.fk, self.T, q1)
+            tcp1 = list(tcp) if tcp is not None else C.pose_from_T(A @ self.fk(np.array(q1, float)))
+            g = guard.check_target(tcp1, None, "look")
+            A0 = RP.anchor_of(self.fk, self.T, q0)
+            z1_a0 = float((A0 @ self.fk(np.array(q1, float)))[2, 3])   # the end under the segment's anchor (FK-anchored vias: anchors differ by mm)
+            ok_sw, sw = RP.swept_ok(self.fk, A0, q0, q1, z_min=min(z0, tcp1[2], z1_a0) - SWEPT_MARGIN_M)
+            dq = np.degrees(np.array(q1, float) - np.array(q0, float))
+            seg = {"to": name, "q_target": [float(v) for v in q1], "target_tcp_mm": C.mm(tcp1[:3]), "tcp_source": "taught" if tcp else "FK",
+                   "speed": sp, "guard_ok": g.ok, "guard_reasons": g.reasons, "swept_ok": ok_sw, "swept": sw,
+                   "dq_max_deg": round(float(np.abs(dq).max()), 1), "dq_max_joint": int(np.abs(dq).argmax()) + 1}
+            seg["cable_ok"] = seg["dq_max_deg"] <= CABLE_WIND_MAX_DEG
+            segs.append(seg)
+            self.log(f"  plan segment -> {name}: TCP {seg['target_tcp_mm']} mm ({seg['tcp_source']}), guard {'OK' if g.ok else 'REJECT'}, "
+                     f"swept {'OK' if ok_sw else 'REJECT'} z_min {sw['z_min_mm']} mm, max joint turn {seg['dq_max_deg']} deg (J{seg['dq_max_joint']})"
+                     f"{'' if seg['cable_ok'] else ' CABLE WIND REJECT'}, {sp} rad/s")
+            q0, z0 = list(q1), float(tcp1[2])
+        bad = [s for s in segs if not (s["guard_ok"] and s["swept_ok"] and s["cable_ok"])]
+        if bad:
+            b = bad[0]
+            wind = "" if b["cable_ok"] else (f" cable wind: J{b['dq_max_joint']} turns {b['dq_max_deg']} deg "
+                                             f"(> {CABLE_WIND_MAX_DEG:.0f}, KIT-ADR-004 am.7)")
+            raise HardFail(f"to-port plan rejected at -> {b['to']}: guard {b['guard_reasons']} swept {b['swept']['bad']}{wind} (no motion sent)")
+        return segs
+
+    def grip_watch(self):
+        """None while the plug is held; a reason after GRIP_BAD_READS consecutive bad answers (not held, or gripper_state raised): one
+        flaky read must not stop the arm in free space with the plug held (resume_putback retries the same call 5 times)"""
+        try:
+            g = self.cell.gripper_state()
+            bad = None if grip_ok(g) else f"width {g.get('width')}, detected {g.get('grip_detected')}"
+        except Exception as e:  # noqa: BLE001
+            bad = f"gripper_state failed: {type(e).__name__}: {e}"
+        if bad is None:
+            self._grip_bad = 0
+            return None
+        self._grip_bad = getattr(self, "_grip_bad", 0) + 1
+        self.log(f"  grip watch: bad read {self._grip_bad}/{GRIP_BAD_READS} ({bad})")
+        return f"grip lost while carrying the plug ({bad}; {self._grip_bad} bad reads in a row)" if self._grip_bad >= GRIP_BAD_READS else None
+
+    def carry(self, segs, tag):
+        """the planned segments with the workspace check before each and the grip watched during each (a loss stops the arm where it
+        is: monitored_move_j sends cell.stop() mid-move; HardFail, no further motion)"""
+        self._grip_bad = 0
+        for s in segs:
+            self.clear(f"{tag} -> {s['to']}")
+            try:
+                self.move(f"{tag} -> {s['to']}", s["q_target"], s["speed"], watch=self.grip_watch)
+            except HardFail as e:
+                if "grip lost" in str(e):
+                    self.op("carry_grip", "abort", {"segment": s["to"], "reason": str(e)})
+                raise
+
+    def to_port_and_back(self, grasp_plan):
+        """am.13: the plug held at lift_up_corrected -> side vias -> lin_pre_insert (stop, stills, op at_pre_insert) -> reverse vias ->
+        lift_up_corrected -> hover, the plug still held. NO insert motion."""
+        k, tp = self.k, self.rec.setdefault("to_port", {})
+        self.stage = "to_port"
+        lift = self.plan_transfer(C.LIFT, grasp_plan)
+        st = self.cell.state()
+        path = self.side_path()
+        speeds = [PORT_SPEED["free"]] * (len(path) - 1) + [PORT_SPEED["approach"]]
+        out = self.plan_segments(st["position"][:6], st["tcp_pose"], path, speeds)
+        back_t = list(reversed(path[:-1])) + [("lift_up_corrected", lift["q_target"], lift["target_tcp"]),
+                                              (C.HOVER, self.T[C.HOVER]["joints"], self.T[C.HOVER]["tcp_pose"])]
+        back_s = [PORT_SPEED["approach"]] + [PORT_SPEED["free"]] * (len(back_t) - 1)
+        q_pre, tcp_pre = path[-1][1], path[-1][2]
+        back = self.plan_segments(q_pre, tcp_pre, back_t, back_s)
+        tp["plan_out"], tp["plan_back"] = out, back
+        self.carry(out, "to-port")
+
+        s = self.cell.state()
+        f, missing = None, ["cam1", "cam2"]
+        for attempt in range(1, MAX_STILL_GRABS + 1):
+            f = self.grab(f"r{k}_4_pre_insert" + ("" if attempt == 1 else f"_g{attempt}"))
+            missing = [c for c in ("cam1", "cam2") if not f.get(c)]
+            if not missing:
+                break
+            if self.dry:
+                break
+        g = self.cell.gripper_state()
+        self.rec["grip"].append({"label": "at lin_pre_insert", "width": g.get("width"), "grip_detected": g.get("grip_detected")})
+        ev = {"tcp_mm": C.mm(s["tcp_pose"][:3]), "tcp_pose": s["tcp_pose"], "taught_tcp_mm": C.mm(tcp_pre[:3]),
+              "tcp_dev_mm": round(math.dist(s["tcp_pose"][:3], tcp_pre[:3]) * 1000, 2), "width_mm": round((g.get("width") or 0) * 1000, 2),
+              "grip_detected": g.get("grip_detected"), "grip_ok": grip_ok(g), "cam1": f.get("cam1"), "cam2": f.get("cam2"),
+              "stills_missing": missing, "grabs": attempt}
+        tp["pre_insert"] = ev
+        if not grip_ok(g):
+            self.op("at_pre_insert", "abort", {**ev, "reason": "plug not held at lin_pre_insert: stop where it stands"})
+            raise HardFail(f"at_pre_insert: plug not held (width {g.get('width')}): the arm stands at lin_pre_insert")
+        if missing and not self.dry:
+            self.op("at_pre_insert", "abort", {**ev, "reason": f"no fresh {missing} still after {attempt} grabs; the plug is held: carried back"})
+            self.carry(back, "back")
+            raise HardFail(f"at_pre_insert: no fresh {missing} still after {attempt} grabs (carried back to the hover, plug held)")
+        self.op("at_pre_insert", "proceed", {**ev, "note": ("dry-run: no frames" if (missing and self.dry) else "stills taken") +
+                                                       "; NO insert in this mode (KIT-ADR-008 am.13): carry back"})
+        self.carry(back, "back")
+        g = self.cell.gripper_state()
+        self.rec["grip"].append({"label": "back at hover", "width": g.get("width"), "grip_detected": g.get("grip_detected")})
+        tp["end"] = {"at": C.HOVER, "plug_held": grip_ok(g)}
+        self.log(f"  to-port done: back at the hover holding the plug (width {g.get('width')}); put it back with --resume putback")
         succ = grasp_plan["target_tcp"]
         self.rec["grasp_tcp"] = succ
         self.rec["total"] = C.correction_between(self.T[C.LOOK]["tcp_pose"], succ)
@@ -502,85 +719,160 @@ class Round:
         return self._guarded(k, body)
 
 
-    # ---------------------------------------------------------------- put-back, vision-aligned (KIT-ADR-008 am.9)
+    # ---------------------------------------------------------------- put-back, vision-aligned (KIT-ADR-008 am.9), diagnosed (S3-S6)
+    def plug_offset_note(self):
+        al = self.aligner
+        if al is not None and getattr(al, "held", None) is not None:
+            return f"plug offset in the gripper MEASURED against the held-plug reference {getattr(al, 'dir', '')}/{align.REF_CAM2}"
+        return ("plug offset in the gripper NOT measured by the alignment (no held-plug reference cam2_pull_out_aligned.jpg): it registers "
+                "the scene only; the S1 -> S3 held-plug shift below is the measurement of the plug in the fingers")
+
+    def align_loop(self, total, note):
+        """am.9 alignment that stops chasing noise: accept at |err| < ALIGN_MM; stop when a step did not reduce the error, or after
+        MAX_ALIGN_STEPS; then the BEST measured pose (moved back to it when the last one is not the best) is used, not the last one;
+        a best error above ACCEPT_MM is a hard fail (the plug still held above the holder)"""
+        k, al, pb = self.k, self.aligner, self.rec["putback"]
+        best, prev, stop = None, None, None
+        for i in range(MAX_ALIGN_STEPS + 1):
+            f = self.grab(f"r{k}_pb_align_i{i}")
+            import cv2
+            m = al.measure(f.get("cam2_bgr"), cv2.imread(f["cam1"]) if f.get("cam1") else None)
+            m.update({"i": i, "cam2": f.get("cam2"), "cam1": f.get("cam1"), "total": total, "plug_offset": note})
+            pb["align"].append({kk: v for kk, v in m.items() if kk != "cam2_bgr"})
+            if not m.get("ok"):
+                self.op("putback_align", "abort", {"i": i, "error": m.get("error"), "measure": m})
+                raise HardFail(f"put-back alignment: {m.get('error')} (the plug is still in the gripper above the holder)")
+            self.log(f"  align {i}: plug vs opening {m['err_mm']:.2f} mm {m['err_deg']:.2f} deg (scene {m['d_scene_px']} px, plug "
+                     f"{m['d_plug_px']} px, ncc {m['plug_ncc']}); {note.split(':')[0]}")
+            if best is None or m["err_mm"] < best["err_mm"]:
+                best = {"i": i, "err_mm": m["err_mm"], "err_deg": m["err_deg"], "total": dict(total)}
+            if m["err_mm"] < align.ALIGN_MM and m["err_deg"] <= align.ALIGN_DEG:
+                self.op("putback_align", "proceed", {"i": i, "err_mm": m["err_mm"], "err_deg": m["err_deg"], "cam1": m.get("cam1"),
+                                                     "plug_offset": note})
+                return total
+            if prev is not None and m["err_mm"] >= prev:
+                stop = f"step {i} did not reduce the error ({prev:.2f} -> {m['err_mm']:.2f} mm): stop chasing noise"
+                break
+            if i == MAX_ALIGN_STEPS:
+                stop = f"{i} steps without |err| < {align.ALIGN_MM} mm"
+                break
+            prev = m["err_mm"]
+            new, step, hit = correct.step_toward(total, m["move"])
+            p = self.plan_total(new, kind="correction", pose=C.PULL)
+            self.move(f"put back: align step {i + 1}", p["q_target"], SPEED["correct"], p)
+            total = p["used"]
+        ev = {"stopped": stop, "best_i": best["i"], "best_err_mm": best["err_mm"], "best_err_deg": best["err_deg"], "plug_offset": note}
+        if best["err_mm"] > ACCEPT_MM or best["err_deg"] > align.ALIGN_DEG:
+            self.op("putback_align", "abort", {**ev, "reason": f"best error over {ACCEPT_MM} mm / {align.ALIGN_DEG} deg"})
+            raise HardFail(f"put-back alignment: best {best['err_mm']:.2f} mm / {best['err_deg']:.2f} deg after {stop}")
+        if best["total"] != total:
+            p = self.plan_total(best["total"], kind="correction", pose=C.PULL)
+            self.move(f"put back: back to the best align pose (look {best['i']})", p["q_target"], SPEED["correct"], p)
+            total = p["used"]
+        self.op("putback_align", "proceed", {**ev, "note": "the best measured pose, not the last"})
+        return total
+
     def put_back(self, grasp_plan, pull):
         k, al, pb = self.k, self.aligner, self.rec["putback"]
         P = self.T[C.PULL]
         self.move("put back: stop above the holder (pull_out_corrected)", pull["q_target"], SPEED["putback"], pull)
-        total = dict(pull["used"])
-        why = al.why_unavailable() if al is not None else "no aligner"
-        if al is not None and al.available and not al.calibrated and not self.dry and self.cfg.get("measure_jacobian", True):
-            look = self.grab(f"r{k}_pb_jacref")
-            self.log("  no measured cam2 Jacobian at pull_out: four guarded +-2 mm test moves with the plug held, above the holder")
-            fit = self.measure_jacobian(total, look, pose=C.PULL, ref_size=align.GOAL_SIZE)
-            al.set_jacobian(fit)
-            why = al.why_unavailable()
-        if why is None:
-            for i in range(MAX_ALIGN_STEPS + 1):
-                f = self.grab(f"r{k}_pb_align_i{i}")
-                import cv2
-                m = al.measure(f.get("cam2_bgr"), cv2.imread(f["cam1"]) if f.get("cam1") else None)
-                m.update({"i": i, "cam2": f.get("cam2"), "cam1": f.get("cam1"), "total": total})
-                pb["align"].append({kk: v for kk, v in m.items() if kk != "cam2_bgr"})
-                if not m.get("ok"):
-                    self.op("putback_align", "abort", {"i": i, "error": m.get("error"), "measure": m})
-                    raise HardFail(f"put-back alignment: {m.get('error')} (the plug is still in the gripper above the holder)")
-                self.log(f"  align {i}: plug vs opening {m['err_mm']:.2f} mm {m['err_deg']:.2f} deg (scene {m['d_scene_px']} px, plug "
-                         f"{m['d_plug_px']} px, ncc {m['plug_ncc']})")
-                if m["aligned"]:
-                    self.op("putback_align", "proceed", {"i": i, "err_mm": m["err_mm"], "err_deg": m["err_deg"], "cam1": m.get("cam1")})
-                    break
-                if i == MAX_ALIGN_STEPS:
-                    self.op("putback_align", "abort", {"i": i, "err_mm": m["err_mm"], "err_deg": m["err_deg"]})
-                    raise HardFail(f"put-back alignment not under {align.ALIGN_MM} mm / {align.ALIGN_DEG} deg after {i} steps")
-                new, step, hit = correct.step_toward(total, m["move"])
-                p = self.plan_total(new, kind="correction", pose=C.PULL)
-                self.move(f"put back: align step {i + 1}", p["q_target"], SPEED["correct"], p)
-                total = p["used"]
+        self.pb_at, self._pb_above = "above", pull
+        note = self.plug_offset_note()
+        pb["plug_offset"] = note
+        if self.cfg.get("no_align"):
+            self.op("putback_align", "proceed", {"SKIPPED": "--no-align: seat at the grasp total (the pose the plug came out of)",
+                                                 "plug_offset": note})
+            above = pull
+            seat = self.plan_transfer("grasp1", grasp_plan)
+            total = dict(pull["used"])
         else:
-            self.op("putback_align", "proceed", {"ALIGNMENT UNAVAILABLE": why,
-                                                 "fallback": "seat at the pose the plug came out of (grasp corrected), seat + release checks"})
-        above = self.plan_total(total, kind="correction", from_here=False, pose=C.PULL)
-        L = correct.base_displacement(P["tcp_pose"], above["target_tcp"])
-        seat = correct.transfer_plan(self.T["grasp1"]["joints"], self.T["grasp1"]["tcp_pose"], L, above["used"]["dyaw_deg"], fk=self.fk)
-        pb["above_total"], pb["seat_target_tcp"] = total, seat["target_tcp"]
+            total = dict(pull["used"])
+            why = al.why_unavailable() if al is not None else "no aligner"
+            if al is not None and al.available and not al.calibrated and not self.dry and self.cfg.get("measure_jacobian", True):
+                look = self.grab(f"r{k}_pb_jacref")
+                self.log("  no measured cam2 Jacobian at pull_out: four guarded +-2 mm test moves with the plug held, above the holder")
+                fit = self.measure_jacobian(total, look, pose=C.PULL, ref_size=align.GOAL_SIZE)
+                al.set_jacobian(fit)
+                why = al.why_unavailable()
+            if why is None and self.dry:  # the dry-run has no stream frames: nothing to measure, go on to the plans
+                why = "alignment unavailable in dry-run"
+            if why is None:
+                total = self.align_loop(total, note)
+            else:
+                self.op("putback_align", "proceed", {"ALIGNMENT UNAVAILABLE": why, "plug_offset": note,
+                                                     "fallback": "seat at the pose the plug came out of (grasp corrected), seat + release checks"})
+            above = self.plan_total(total, kind="correction", from_here=False, pose=C.PULL)
+            L = correct.base_displacement(P["tcp_pose"], above["target_tcp"])
+            seat = correct.transfer_plan(self.T["grasp1"]["joints"], self.T["grasp1"]["tcp_pose"], L, above["used"]["dyaw_deg"], fk=self.fk)
+        self._pb_above = above
+        pb["above_total"], pb["seat_target_tcp"], pb["no_align"] = total, seat["target_tcp"], bool(self.cfg.get("no_align"))
 
         for attempt in range(1, MAX_SEAT_TRIES + 1):
-            r = self.move(f"put back: push along the axis to the seat (try {attempt})", seat["q_target"], SPEED["seat"], seat)
-            fs = self.grab(f"r{k}_pb_seat_t{attempt}")
+            trace = []
+            r = self.move(f"put back: push along the axis to the seat (try {attempt})", seat["q_target"], SPEED["seat"], seat, trace=trace)
+            self.pb_at = "seat"
+            fs, e3 = self.still(3, f"seat_closed_t{attempt}")
             sc = align.seat_check(r.get("tcp_after") or self.cell.state()["tcp_pose"], seat["target_tcp"], fs.get("cam2_bgr"),
                                   al.held if al is not None else None)
-            pb["seat"].append({"attempt": attempt, **sc, "cam2": fs.get("cam2")})
+            jam = self.jam_check(trace, e3.get("sensors") or {})
+            held = self.held_shift(fs, "S3")
+            pb["seat"].append({"attempt": attempt, **sc, "cam2": fs.get("cam2"), "jam": jam, "held_plug_vs_S1": held})
+            pb.setdefault("traces", {})[f"seat_t{attempt}"] = trace
+            self.op("putback_jam", "jam" if jam.get("jam") else ("not measured" if jam.get("jam") is None else "no jam"),
+                    {"attempt": attempt, **jam, "note": "advisory: the TCP check decides"})
             if sc["ok"]:
-                self.op("putback_seat", "proceed", {"attempt": attempt, **sc})
+                self.op("putback_seat", "proceed", {"attempt": attempt, **sc, "held_plug_vs_S1": held})
                 break
             self.op("putback_seat", "retry" if attempt < MAX_SEAT_TRIES else "abort", {"attempt": attempt, **sc})
             if attempt == MAX_SEAT_TRIES:
                 raise HardFail(f"put-back seat check failed {attempt} times (gripper still closed on the plug): {sc}")
             self.move("put back: lift back above the holder (still holding)", above["q_target"], SPEED["seat"], above)
+            self.pb_at = "above"
 
         for regrasp in range(MAX_REGRASPS + 1):
             self.gripper("open after the seat check", GRIP_OPEN)
-            self.sleep(1.0 if not self.dry else 0)
-            self.move("slow leave to above the holder", above["q_target"], SPEED["leave"] if regrasp == 0 else 0.03, above)
-            fr = self.grab(f"r{k}_pb_release_{regrasp}")
-            import cv2
-            hanging = None
-            if fr.get("cam2_bgr") is not None:
-                st = align.seated_strip(fr["cam2_bgr"])
-                hanging = {**st, "hanging": st.get("seated") is False}
-            num = align.holder_numeric(cv2.imread(fr["cam1"])) if fr.get("cam1") else {"state": None}
+            if regrasp == 0:
+                self.still(4, "seat_open")
+                self.sleep(S5_DELAY_S if not self.dry else 0)
+                self.still(5, f"seat_open_{S5_DELAY_S:g}s")
+            else:
+                self.sleep(1.0 if not self.dry else 0)
+            trace = []
+            self.move("slow leave to above the holder", above["q_target"], SPEED["leave"] if regrasp == 0 else 0.03, above, trace=trace)
+            self.pb_at = "above"
+            pb.setdefault("traces", {})[f"leave_{regrasp}"] = trace
+            box = {}
+
+            def usable(f):
+                box["r"] = self.release_estimate(f)
+                return box["r"]["any"]
+            fr, e6 = self.still(6, "after_leave" + (f"_rg{regrasp}" if regrasp else ""), usable=usable, retry_op="putback_release")
+            est = box.get("r") or self.release_estimate(fr)
+            hanging, num = est["cam2"], est["cam1"]
             pb["release"].append({"regrasp": regrasp, "cam2_plug": hanging, "holder_numeric": num, "cam1": fr.get("cam1"),
-                                  "cam2": fr.get("cam2")})
+                                  "cam2": fr.get("cam2"), "grabs": e6.get("grabs")})
+            if not est["any"]:
+                if self.dry:
+                    self.op("putback_release", "proceed", {"regrasp": regrasp, "DRY-RUN": "no frames: the release is not measured"})
+                    return
+                self.op("putback_release", "abort", {"regrasp": regrasp, "reason": f"no cam2 or cam1 estimate after {e6.get('grabs')} grabs: "
+                                                                                    "fail-closed, never proceed blind"})
+                raise HardFail(f"release check: no cam2 / cam1 estimate after {e6.get('grabs')} grabs (fail-closed)")
+            if hanging is None and num.get("state") == "EMPTY":
+                self.op("putback_release", "abort", {"regrasp": regrasp, "cam2_plug": None, "holder_numeric_cam1": "EMPTY",
+                                                     "reason": "cam2 not measured and cam1 sees the holder EMPTY"})
+                raise HardFail("release check: cam1 holder EMPTY, cam2 not measured")
             if not (hanging and hanging["hanging"]):
                 self.op("putback_release", "proceed", {"regrasp": regrasp, "cam2_plug": hanging, "holder_numeric_cam1": num.get("state"),
                                                        "note": "the hover column test (op_check after_put_back) decides"})
                 return
             if regrasp == MAX_REGRASPS:
                 self.op("putback_release", "abort", {"regrasp": regrasp, "cam2_plug": hanging})
+                self.no_recover = True   # the plug hangs on the open gripper, it is not on the table
                 raise HardFail(f"the plug came out with the gripper {regrasp + 1} times")
             self.op("putback_release", "retry", {"regrasp": regrasp, "cam2_plug": hanging, "action": "re-grasp and push again"})
             self.move("re-grasp: down to the seat (open)", seat["q_target"], SPEED["seat"], seat)
+            self.pb_at = "seat"
             g = self.gripper("re-grasp close", GRIP_CLOSE)
             if not grip_ok(g):
                 raise HardFail(f"re-grasp: not holding (width {g.get('width')}), the plug state is unknown")
@@ -590,18 +882,206 @@ class Round:
             if not sc["ok"]:
                 raise HardFail(f"re-grasp seat check failed: {sc}")
 
+    def release_estimate(self, f):
+        """cam2 seated strip (hanging or seated) and cam1 numeric holder state; any = at least one of them answered"""
+        import cv2
+        c2 = None
+        if f.get("cam2_bgr") is not None:
+            st = align.seated_strip(f["cam2_bgr"])
+            if st.get("seated") is not None:
+                c2 = {**st, "hanging": st["seated"] is False}
+        img = cv2.imread(f["cam1"]) if f.get("cam1") else None
+        c1 = align.holder_numeric(img) if img is not None else {"state": None, "error": "no cam1 frame"}
+        return {"cam2": c2, "cam1": c1, "any": c2 is not None or c1.get("state") is not None}
+
+    # ---------------------------------------------------------------- diagnostic stills S1-S6 (root-cause analysis 2026-12-13, 1.4)
+    def sensors(self):
+        """gripper width + grip_detected, TCP, joint currents and tracking error (target_position - position) at standstill"""
+        out = {}
+        try:
+            g = self.cell.gripper_state()
+            out.update(width_mm=round((g.get("width") or 0) * 1000, 2), grip_detected=g.get("grip_detected"))
+        except Exception as e:  # noqa: BLE001
+            out["gripper"] = f"gripper_state failed: {type(e).__name__}: {e}"
+        try:
+            s = self.cell.state()
+            out["tcp_mm"] = C.mm(list(s["tcp_pose"])[:3])
+            cur, tp = s.get("current"), s.get("target_position")
+            out["current"] = [round(float(v), 3) for v in cur[:6]] if cur else "not available"
+            eff, wr = s.get("effort"), s.get("wrench")   # cell_api state(): effort (Nm) and the TCP wrench; no current / target_position
+            out["effort"] = [round(float(v), 3) for v in eff[:6]] if eff else "not available"
+            out["wrench"] = [round(float(v), 3) for v in wr[:6]] if wr else "not available"
+            out["tracking_deg"] = (round(max(abs(math.degrees(a - b)) for a, b in zip(tp[:6], s["position"][:6])), 4) if tp
+                                   else "not available")
+        except Exception as e:  # noqa: BLE001
+            out["state"] = f"state failed: {type(e).__name__}: {e}"
+        return out
+
+    def still(self, n, label, usable=None, retry_op=None):
+        """a diagnostic still S<n>: fresh cam1 + cam2 (the frame sources wait for the stream frame counter to advance; a frame that
+        is not fresh is an error, never an old frame) + sensors; up to MAX_STILL_GRABS grabs while a camera is missing (or usable(f)
+        is False); a still that is still missing is marked missing, it never counts as a pass. -> (frame, entry)"""
+        tag = f"r{self.k}_S{n}_{label}"
+        f, missing, tags, g = {}, ["cam1", "cam2"], [], 0
+        for g in range(1, MAX_STILL_GRABS + 1):
+            t = tag if g == 1 else f"{tag}_g{g}"
+            tags.append(t)
+            f = self.grab(t)
+            missing = [c for c in ("cam1", "cam2") if not f.get(c)]
+            rec = f.get("record") if isinstance(f.get("record"), dict) else {}
+            if rec.get("fresh") is False:
+                missing.append("fresh")
+            ok = (not missing) if usable is None else bool(usable(f))
+            if ok or self.dry:
+                break
+            if g < MAX_STILL_GRABS:
+                self.op(retry_op or f"still_S{n}", "retry", {"still": f"S{n}", "label": label, "grab": g, "missing": missing,
+                                                             "action": "re-grab"})
+        entry = {"still": f"S{n}", "label": label, "tags": tags, "grabs": g, "missing": missing, "ok": not missing,
+                 "cam1": f.get("cam1"), "cam2": f.get("cam2"), "sensors": self.sensors()}
+        if self.dry and missing:
+            entry["note"] = "dry-run: no stream frames"
+        self.rec.setdefault("stills", []).append(entry)
+        self.op(f"still_S{n}", "logged" if not missing else "missing", entry)
+        return f, entry
+
+    @staticmethod
+    def load_of(d):
+        """joint load of a state / trace sample: motor current when the state has it, else the joint effort (cell_api: Nm)"""
+        for k in ("current", "effort"):
+            v = d.get(k)
+            if isinstance(v, (list, tuple)) and v:
+                return k, [float(x) for x in v[:6]]
+        return None, None
+
+    @staticmethod
+    def trace_summary(trace):
+        loads = [Round.load_of(s) for s in trace]
+        kind = next((k for k, _ in loads if k), None)
+        cur = [v for k, v in loads if k == kind and v]
+        fz = [float(s["wrench"][2]) for s in trace if s.get("wrench")]
+        trk = [max(abs(math.degrees(a - b)) for a, b in zip(s["target_position"], s["position"]))
+               for s in trace if s.get("target_position") and s.get("position")]
+        return {"samples": len(trace), "load": kind, "current_max": [round(max(abs(float(c[i])) for c in cur), 3) for i in range(6)] if cur else None,
+                "wrench_fz_range": [round(min(fz), 2), round(max(fz), 2)] if fz else None,
+                "tracking_max_deg": round(max(trk), 4) if trk else None, "tracking_end_deg": round(trk[-1], 4) if trk else None}
+
+    def jam_check(self, push_trace, seat_sensors):
+        """advisory jam indication at the seat (the TCP check still decides): tracking error at the end of the push, joint current
+        rise during the push over the approach1 move, and the standstill currents at the seat (S3) over the same pose closed on the
+        seated plug (S1, the baseline); thresholds of recover_plug.ContactMonitor. Missing state fields are 'not available'."""
+        import recover_plug as RP
+        base = self.rec.get("baseline") or {}
+        push = self.trace_summary(push_trace)
+        reasons, notes = [], []
+
+        def rise(now, ref, what):
+            hit = [i for i, (v, b) in enumerate(zip(now, ref)) if abs(float(v)) - abs(float(b)) > max(RP.CUR_ABS, RP.CUR_REL * abs(float(b)))]
+            if hit:
+                reasons.append(f"{what}: current rise on J{','.join(str(i + 1) for i in hit)} (now {[round(float(v), 2) for v in now]}, "
+                               f"baseline {[round(float(v), 2) for v in ref]})")
+        if push["tracking_end_deg"] is None:
+            notes.append("tracking: not available (no target_position)")
+        elif push["tracking_end_deg"] > RP.TRACK_DEG:
+            reasons.append(f"tracking error {push['tracking_end_deg']:.3f} deg > {RP.TRACK_DEG} at the end of the push")
+        bm = (base.get("move") or {}).get("current_max")
+        if push["current_max"] and bm:
+            rise(push["current_max"], bm, "push vs the approach1 move")
+        else:
+            notes.append("push current: not available")
+        b1 = base.get("standstill") or {}
+        k1, s1 = self.load_of(b1)
+        k3, s3 = self.load_of(seat_sensors)
+        if s1 and s3 and k1 == k3:
+            rise(s3, s1, f"S3 standstill vs S1 (same pose, closed on the seated plug; {k3})")
+        else:
+            notes.append("standstill joint load: not available")
+        w1, w3 = b1.get("wrench"), seat_sensors.get("wrench")
+        if isinstance(w1, list) and isinstance(w3, list):
+            df = math.dist(w3[:3], w1[:3])
+            if df > JAM_FORCE_N:
+                reasons.append(f"TCP force differs by {df:.1f} N from S1 (S1 {w1[:3]}, S3 {w3[:3]}; ASSUMED threshold {JAM_FORCE_N} N)")
+        else:
+            notes.append("wrench: not available")
+        measured = len(notes) < 4
+        return {"jam": bool(reasons) if measured else None, "reasons": reasons, "notes": notes, "push": push,
+                "baseline": {"move": base.get("move"), "standstill_load": s1, "load": k1}, "seat_standstill_load": s3}
+
+    def held_shift(self, f, tag):
+        """the plug in the fingers vs the S1 reference (cam2 closed on the seated plug at the grasp pose): px and, with the measured
+        approach1 Jacobian, mm"""
+        ref = getattr(self, "s1_cam2", None)
+        if ref is None:
+            return {"measured": False, "reason": "no S1 reference (cam2 at approach1 with the fingers closed)"}
+        if f.get("cam2_bgr") is None:
+            return {"measured": False, "reason": f"no cam2 frame at {tag}"}
+        if "jac_approach1" not in self.cfg:
+            from servo import jacobian as J
+            self.cfg["jac_approach1"] = J.load_jacobian(C.LOOK)
+        r = {"measured": True, "ref": "S1", "at": tag, **align.held_plug_shift(f["cam2_bgr"], ref, self.cfg.get("jac_approach1"))}
+        self.log(f"  held plug {tag} vs S1: ({r['dx_px']:+.2f}, {r['dy_px']:+.2f}) px"
+                 + (f" = ({r['dx_mm']:+.2f}, {r['dy_mm']:+.2f}) mm" if "dx_mm" in r else "") + f" (response {r['response']})")
+        return r
+
+    # ---------------------------------------------------------------- KIT-ADR-008 am.11 addition: never wait stuck after a put-back fail
+    def safe_hover(self, label):
+        """to the hover from wherever the arm is, through recover_plug.safe_move_to (current pose guard, swept path, a vertical lift
+        first when needed, else no motion)"""
+        import recover_plug as RP
+        try:
+            return RP.safe_move_to(self.cell, self.fk, self.T, self.T[C.HOVER]["joints"], self.T[C.HOVER]["tcp_pose"],
+                                   lambda lb, q, sp: self.move(lb, q, sp), label, SPEED["hover"], log=self.log, clear=self.clear)
+        except RP.PathBlocked as e:
+            raise HardFail(f"{label}: {e} (no motion)")
+
+    def retreat_after_putback(self):
+        """a put-back hard fail with the plug NOT held: open fully, leave slowly along the plug axis to above the holder (when the arm is
+        at the seat), then the hover through the path check. The plug held: the old path (stand, --resume putback). Not ready after a
+        STOP: stand (no automatic re-enable here)."""
+        try:
+            g = self.cell.gripper_state()
+        except Exception as e:  # noqa: BLE001
+            self.log(f"  retreat: gripper_state failed ({e}): the arm stands")
+            return None
+        if grip_ok(g):
+            return None
+        rt = self.rec.setdefault("retreat", {"from": getattr(self, "pb_at", None)})
+        try:
+            s = self.cell.state()
+            if s.get("mode") != "ready":
+                rt["result"] = f"not ready (mode {s.get('mode')}): the arm stands"
+                self.log(f"  retreat: {rt['result']}")
+                return rt
+            if (g.get("width") or 0) < 0.05:
+                self.gripper("open (retreat)", GRIP_OPEN)
+            above = getattr(self, "_pb_above", None)
+            if getattr(self, "pb_at", None) == "seat" and above is not None:
+                self.move("retreat: slow leave along the plug axis to above the holder", above["q_target"], SPEED["leave"], above)
+                self.pb_at = "above"
+            rt["hover_path"] = self.safe_hover("retreat: hover")
+            rt["result"] = "at the hover"
+            self.log("  retreat: at the hover (gripper open)")
+        except HardFail as e:
+            rt["result"] = f"retreat failed: {e}"
+            self.log(f"  retreat failed: {e} (the arm stands where it is)")
+        return rt
+
 # ---------------------------------------------------------------- the cycle
-def finish_round(rec, prior, paths, dry, log=print):
-    """learnlog line + prior update or failure record; returns the line written (dry: what would be written)"""
+def finish_round(rec, prior, paths, dry, log=print, learn=True):
+    """learnlog line + prior update or failure record; returns the line written (dry: what would be written). learn=False (--diagnose):
+    the line is written (marked diagnose) but the prior is neither updated nor saved"""
     rec = {k: v for k, v in rec.items() if not k.startswith("_")}
-    if rec["outcome"] == "success":
+    if rec["outcome"] == "success" and learn:
         prior.update_success(rec["total"], {"round_id": rec["round_id"]})
     if dry:
         log(f"  dry-run: would append to rounds.jsonl ({len(rec.get('c1_samples', []))} C1 samples) and "
-            + ("update the prior -> " + prior.summary() if rec["outcome"] == "success" else "append to failures.jsonl"))
+            + (("update the prior -> " + prior.summary()) if (rec["outcome"] == "success" and learn) else
+               "NOT update the prior (--diagnose)" if rec["outcome"] == "success" else "append to failures.jsonl"))
         return rec
     line = learnlog.append_round(paths["rounds"], rec)
-    if rec["outcome"] == "success":
+    if rec["outcome"] == "success" and not learn:
+        log("  --diagnose: the prior is not updated")
+    elif rec["outcome"] == "success":
         prior.save(paths["prior"])
         log(f"  prior updated: {prior.summary()}")
     else:
@@ -624,6 +1104,27 @@ def write_round_report(set_dir, rec):
         lines.append(f"- op {o['op']}: {o['decision']} ({o['source']})")
     if rec.get("total"):
         lines.append(f"- applied total correction: {fmt(rec['total'])}; C1 samples {len(rec.get('c1_samples', []))}")
+    for st in rec.get("stills", []):
+        lines.append(f"- still {st['still']} {st['label']}: {'missing ' + str(st['missing']) if st['missing'] else 'ok'} "
+                     f"({st['grabs']} grab(s)); width {st['sensors'].get('width_mm')} mm, current {st['sensors'].get('current')}")
+    for kk, hp in (rec.get("held_plug") or {}).items():
+        lines.append(f"- held plug {kk} vs S1: " + (f"({hp['dx_px']:+.2f}, {hp['dy_px']:+.2f}) px" + (
+            f" = ({hp['dx_mm']:+.2f}, {hp['dy_mm']:+.2f}) mm" if "dx_mm" in hp else "") if hp.get("measured") else hp.get("reason", "")))
+    for sc in rec.get("putback", {}).get("seat", []):
+        hp, jm = sc.get("held_plug_vs_S1") or {}, sc.get("jam") or {}
+        lines.append(f"- seat {sc.get('attempt')}: TCP dev {sc.get('tcp_dev_mm')} mm; jam {jm.get('jam')} {jm.get('reasons', '')}; held plug "
+                     + (f"({hp['dx_px']:+.2f}, {hp['dy_px']:+.2f}) px" + (f" = ({hp['dx_mm']:+.2f}, {hp['dy_mm']:+.2f}) mm" if "dx_mm" in hp else "")
+                        if hp.get("measured") else str(hp.get("reason"))))
+    if rec.get("putback", {}).get("plug_offset"):
+        lines.append(f"- {rec['putback']['plug_offset']}")
+    if rec.get("retreat"):
+        lines.append(f"- RETREAT after the put-back fail (am.11 addition): from {rec['retreat'].get('from')}: {rec['retreat'].get('result')}")
+    if rec.get("recovery"):
+        rv = rec["recovery"]
+        lines.append(f"- RECOVERY (KIT-ADR-008 am.11): {rv.get('outcome')}: {rv.get('reason')}; locate {rv.get('locate', {}).get('xy')}, "
+                     f"tries {rv.get('tries')}, descent steps {rv.get('descent_steps')}")
+    import insert_stage
+    lines += insert_stage.report_lines(rec, fmt)
     lines.append(f"- moves: {len(rec.get('moves', []))}, max joint error "
                  f"{max([m.get('joint_err_deg') or 0 for m in rec.get('moves', [])] or [0]):.3f} deg")
     with open(p, "a") as fh:
@@ -649,6 +1150,29 @@ def parse(argv=None):
     ap.add_argument("--resume", choices=("putback",), default=None,
                     help="putback: the plug is held (e.g. after a hard fail at lift_up): recover/enable, put it back as in a round, hover, log")
     ap.add_argument("--putback-only", action="store_true", help="same as --resume putback")
+    ap.add_argument("--recover-plug", action="store_true", help="KIT-ADR-008 am.11: pick up a dropped plug (locate cam1, refine cam2, descend to "
+                                                                "contact, grasp, lift) and hand it to the put-back or park it held at lift_up")
+    ap.add_argument("--to-port", action="store_true", help="KIT-ADR-008 am.13: the adaptive grasp + pull, then carry the plug along the side "
+                                                         "vias to lin_pre_insert (Port A), stop, stills, op at_pre_insert, carry back to "
+                                                         "the hover holding it. NO insert. One round.")
+    ap.add_argument("--insert", action="store_true", help="KIT-ADR-008 am.14: the adaptive grasp + pull, carry to Port A, aim (all axes, "
+                                                        "Jacobian at the look pose), insert in 1 mm FK steps with checks, verify, release, "
+                                                        "leave; back out and retry up to --insert-tries; else carry back and put back. One round.")
+    ap.add_argument("--port-look-pose", default="lin_pre_insert", help="--insert: where cam2 aims (a taught pose with a run-5 frame)")
+    ap.add_argument("--port-goal", default=None, help="--insert: cam2 goal frame at the look pose (default: the run-5 teach frame)")
+    ap.add_argument("--insert-axis", choices=("taught", "pull"), default="taught",
+                    help="--insert: taught insert -> deep axis, or the mirror of the measured pull direction (37 deg apart on run 5)")
+    ap.add_argument("--insert-tries", type=int, default=3)
+    ap.add_argument("--no-port-cam2-steps", action="store_true", help="--insert: no cam2 look after each insert step")
+    ap.add_argument("--no-align", action="store_true", help="skip the put-back alignment: seat at the grasp total (the pose the plug came "
+                                                           "out of); the separating experiment of the put-back root cause")
+    ap.add_argument("--diagnose", action="store_true", help="the separating experiment (root cause 2026-12-13, 1.4): one round, --no-align, "
+                                                            "all stills S1-S6, no retrain, no prior update")
+    ap.add_argument("--no-recover", action="store_true", help="a failed put-back with the plug not held stays a hard stop (no pick-up)")
+    ap.add_argument("--cam1-pose", choices=("calib", "board_quad", "override"), default=None, help="cam1 pose source for the locate")
+    ap.add_argument("--dry-plug", default=None, help="dry-run --recover-plug: the true plug 'x,y,yaw' (mm, deg) for the rendered cam2 frames "
+                                                     "(default: the cam1 locate + (-5, -6) mm, +8 deg)")
+    ap.add_argument("--dry-contact-mm", type=float, default=None, help="dry-run --recover-plug: a stall this many mm above the grasp height")
     ap.add_argument("--total", default=None, help="resume: grasp total 'dx,dy,dz,dyaw' (mm, deg) from the taught approach1 "
                                                    "(default: the last line of rounds.jsonl, else the prior start)")
     ap.add_argument("--estimator", default="goal_image", help="goal_image (default) | c1 | c2")
@@ -663,7 +1187,8 @@ def parse(argv=None):
     ap.add_argument("--no-jacobian-measure", action="store_true", help="do not measure the cam2 Jacobian when it is missing")
     ap.add_argument("--retrain-every", type=int, default=10)
     ap.add_argument("--state-dir", default=None, help="folder of prior.json / rounds.jsonl (default local-only/vision/adaptive)")
-    ap.add_argument("--set", default=None, help="run folder (default runs/<date>-adaptive-<HHMM>)")
+    ap.add_argument("--set", default=None, help="run folder (default runs/<date>-adaptive[-sim]-<HHMM>)")
+    backend.add_cli(ap)
     return ap.parse_args(argv)
 
 
@@ -684,14 +1209,61 @@ def resume_total(a, rounds_path, prior):
     return prior.start_correction(), "prior start (no rounds.jsonl line)"
 
 
+def dry_recovery_setup(a, taught, fk, set_dir):
+    """dry-run --recover-plug: a SensorFakeCell standing above the holder with the gripper open (a put-back just failed), cam1 from --cam1
+    (default: a real frame with a lying plug), cam2 rendered from the true plug (--dry-plug)"""
+    import cv2
+    import recover_plug as RP
+    cam1 = a.cam1 or str(RUNS / "2026-12-13-cycle-pull-0022" / "cam1" / "r2_0_hover.jpg")
+    m1 = RP.Cam1Model(a.cam1_pose)
+    L = RP.locate_cam1(cv2.imread(cam1), m1)
+    if a.dry_plug:
+        x, y, yaw = (float(v) for v in a.dry_plug.split(","))
+        true_xy, true_yaw = [x / 1000, y / 1000], yaw
+    elif L["ok"]:
+        true_xy, true_yaw = [L["xy"][0] - 0.005, L["xy"][1] - 0.006], L["yaw_deg"] + 8.0
+    else:
+        true_xy, true_yaw = [0.52, 0.045], 70.0
+    zs = L["surface_z"] if L.get("ok") else RP.TABLE_Z
+    contact = None if a.dry_contact_mm is None else zs + RP.GRASP_H + a.dry_contact_mm / 1000
+    cell = RP.SensorFakeCell(taught, fk, start=C.PULL, close_width=0.0132, contact_z=contact)
+    cell.width, cell.detect = 0.1, False
+    print(f"  dry-run recovery: cam1 {cam1}; true plug ({true_xy[0] * 1000:.1f}, {true_xy[1] * 1000:.1f}) mm yaw {true_yaw:.1f} deg"
+          + (f"; stall {a.dry_contact_mm} mm above the grasp height" if contact else ""))
+    return cell, RP.SynthFrames(cell, cam1, RP.Cam2Model(), true_xy, true_yaw, zs + RP.PLUG_H)
+
+
 def main(argv=None):
     a = parse(argv)
+    backend.apply_cli(a)  # before any state path or child process: VISION_BACKEND is inherited
     if a.putback_only:
         a.resume = "putback"
+    if a.diagnose:
+        if a.to_port or a.recover_plug:
+            print("REFUSED: --diagnose does not combine with --to-port / --recover-plug")
+            return 2
+        a.no_align = True
+        if a.rounds != 1 and not a.resume:
+            print(f"  --diagnose: one round, not {a.rounds}")
+            a.rounds = 1
+    if a.insert:
+        if a.to_port or a.resume or a.recover_plug or a.diagnose:
+            print("REFUSED: --insert does not combine with --to-port / --resume / --recover-plug / --diagnose")
+            return 2
+        if a.rounds != 1:
+            print(f"  --insert: one round, not {a.rounds}")
+            a.rounds = 1
+    if a.to_port:
+        if a.resume or a.recover_plug:
+            print("REFUSED: --to-port does not combine with --resume / --recover-plug")
+            return 2
+        if a.rounds != 1:
+            print(f"  --to-port: one round (the plug stays held at the hover), not {a.rounds}")
+            a.rounds = 1
     dry = a.dry_run
     root = pathlib.Path(tempfile.mkdtemp(prefix="adaptive-dry-")) if dry and not a.state_dir else C.adaptive_dir(a.state_dir)
     paths = {"root": root, "prior": root / "prior.json", "rounds": root / "rounds.jsonl", "failures": root / "failures.jsonl"}
-    set_dir = pathlib.Path(a.set) if a.set else ((root / "set") if dry else RUNS / f"{datetime.date.today()}-adaptive-{time.strftime('%H%M')}")
+    set_dir = pathlib.Path(a.set) if a.set else ((root / "set") if dry else RUNS / f"{datetime.date.today()}-{backend.label('adaptive')}-{time.strftime('%H%M')}")
     set_dir.mkdir(parents=True, exist_ok=True)
     import estimators
     try:
@@ -717,15 +1289,36 @@ def main(argv=None):
         vlm = NoVLM() if a.no_vlm else CosmosVLM(log_path=set_dir / "supervisor.jsonl")
         sleep = time.sleep
     print(f"adaptive: {a.rounds} round(s), estimator {est.name} (ref {est.ref}, Jacobian {'measured' if est.calibrated else 'NOMINAL: will be measured'}),"
-          f" goal {est.goal_path}, {'DRY-RUN (no robot)' if dry else 'LIVE'}, set {set_dir}, state {root}")
+          f" goal {est.goal_path}, {'DRY-RUN (no robot)' if dry else 'LIVE ' + backend.describe()}, set {set_dir}, state {root}"
+          + (" | DIAGNOSE: --no-align, stills S1-S6, no retrain, no prior update" if a.diagnose else
+             " | --no-align" if a.no_align else ""))
     for n in est.notes:
         print("  note:", n)
     cfg = {"program": a.program, "dry_run": dry, "set": set_dir, "ops_path": set_dir / "adaptive_ops.jsonl", "measure_jacobian": not a.no_jacobian_measure,
            "reload_estimator": mk, "jacobian_root": (root / "jacobians") if dry else None,
-           "aligner": align.PutBackAligner(a.state_dir)}
+           "aligner": align.PutBackAligner(a.state_dir), "recover_plug": not a.no_recover, "cam1_pose": a.cam1_pose,
+           "to_port": a.to_port, "no_align": a.no_align, "diagnose": a.diagnose,
+           "insert": a.insert, "port_look": a.port_look_pose, "port_goal": a.port_goal, "insert_axis": a.insert_axis,
+           "insert_tries": a.insert_tries, "no_port_cam2_steps": a.no_port_cam2_steps, "state_dir": a.state_dir}
     print(f"  op_check: {'yes (' + str(oc.script) + ')' if oc is not None and oc.available else 'no: built-in checks'}; frames "
           f"{type(frames).__name__}")
+    if a.recover_plug and dry:
+        cell, frames = dry_recovery_setup(a, taught, fk, set_dir)
     rnd = Round(cell, frames, est, vlm, oc, prior, cfg, fk=fk, taught=taught, sleep=sleep)
+    if a.recover_plug:
+        rnd.k = 1
+        rnd.new_rec(1)
+        rnd.rec["resumed"] = {"stage": "recover_plug"}
+        r = rnd.run_recovery()
+        rnd.rec["recovery"] = {kk: v for kk, v in r.items() if kk != "descent"} | {"descent_steps": len(r.get("descent", []))}
+        rnd.rec["outcome"] = "recovered" if r.get("outcome") == "put_back" else "hard_fail"
+        rnd.rec["reason"] = f"recover-plug {r.get('outcome')}: {r.get('reason')}"
+        (set_dir / "recovery.json").write_text(json.dumps(r, indent=1, default=str) + "\n")
+        write_round_report(set_dir, rnd.rec)
+        if not dry:
+            learnlog.append_round(paths["root"] / "recoveries.jsonl", {kk: v for kk, v in rnd.rec.items() if not kk.startswith("_")})  # not rounds.jsonl: --resume reads its last line
+        print(f"RECOVER PLUG {str(r.get('outcome')).upper()}: {r.get('reason')} -> {set_dir}")
+        return {"put_back": 0, "held_parked": 2}.get(r.get("outcome"), 1)
     if a.resume == "putback":
         total, src = resume_total(a, C.adaptive_dir(a.state_dir) / "rounds.jsonl", prior)
         if dry:  # the fake arm stands where the live one does: at lift_up_corrected, disabled, holding the plug
@@ -735,19 +1328,19 @@ def main(argv=None):
             cell.q = np.array(correct.transfer_plan(taught[C.LIFT]["joints"], taught[C.LIFT]["tcp_pose"], L, total["dyaw_deg"], fk=fk)["q_target"])
             cell.width, cell.detect, cell.mode = 0.0122, True, "disabled"
         rec = rnd.resume_putback(1, total, src)
-        finish_round(rec, prior, paths, dry)
+        finish_round(rec, prior, paths, dry, learn=not a.diagnose)
         write_round_report(set_dir, rec)
         print(f"RESUME PUT-BACK {rec['outcome'].upper()}: {rec['reason']} -> {set_dir}")
         return 0 if rec["outcome"] == "success" else 1
     ok, soft_row = 0, 0
     for k in range(1, a.rounds + 1):
         rec = rnd.run(k)
-        finish_round(rec, prior, paths, dry)
+        finish_round(rec, prior, paths, dry, learn=not a.diagnose)
         write_round_report(set_dir, rec)
         if rec["outcome"] == "success":
             ok, soft_row = ok + 1, 0
-            print(f"ROUND {k} OK: total {fmt(rec['total'])}")
-            if not dry:
+            print(f"ROUND {k} OK: total {fmt(rec['total'])}" + (" (to-port: plug held at the hover)" if a.to_port else ""))
+            if not dry and not backend.is_sim() and not a.diagnose:  # sim and diagnose rounds never retrain the shared models
                 maybe_retrain(paths, a.retrain_every)
         elif rec["outcome"] == "soft_fail":
             soft_row += 1

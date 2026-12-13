@@ -33,12 +33,16 @@ NEAR_CONTACT_SPEED, NEAR_CONTACT_ACCEL = 0.05, 0.25
 
 
 def connect_real():
-    from cell_api import Cell
-    return Cell(os.environ.get("CELL_HOST", "192.168.252.29"), os.environ["CELL_TOKEN"], timeout_s=10.0)
+    """the live cell of the selected backend (KIT-ADR-015 am.1): real cell 04 or the SimCell (VISION_BACKEND=cell|sim)"""
+    import backend
+    return backend.cell(timeout_s=10.0)
 
 
-def monitored_move_j(cell, q_target, speed, tol_deg=ENVELOPE_DEG, poll_s=0.1, sleep=time.sleep):
-    """-> dict(ok, reason, q_before, q_after, tcp_after, joint_err_deg, secs)"""
+def monitored_move_j(cell, q_target, speed, tol_deg=ENVELOPE_DEG, poll_s=0.1, sleep=time.sleep, watch=None, watch_s=0.5, trace=None):
+    """-> dict(ok, reason, q_before, q_after, tcp_after, joint_err_deg, secs)
+    watch: optional callable polled every watch_s while the arm moves (and once at the end); a non-empty answer (the reason) sends
+    cell.stop() at once and fails the move (e.g. the grip lost while carrying the plug). trace: optional list; every polled state's
+    position, target_position and current are appended (the seat push / release logging)."""
     if not 0 < speed <= MAX_SPEED:
         return {"ok": False, "reason": f"speed {speed} outside (0, {MAX_SPEED}] rad/s"}
     s0 = cell.state()
@@ -58,12 +62,38 @@ def monitored_move_j(cell, q_target, speed, tol_deg=ENVELOPE_DEG, poll_s=0.1, sl
             box["error"] = e
 
     t0 = time.time()
+    t_watch = [t0]
+
+    def sample(st):
+        if trace is not None:
+            trace.append({"t": round(time.time() - t0, 3), "position": list(st.get("position") or [])[:6],
+                          "target_position": list(st.get("target_position") or [])[:6] or None,
+                          "current": list(st.get("current") or [])[:6] or None, "effort": list(st.get("effort") or [])[:6] or None,
+                          "wrench": list(st.get("wrench") or [])[:6] or None})
+
+    def watched(force=False):
+        if watch is None or not (force or time.time() - t_watch[0] >= watch_s):
+            return None
+        t_watch[0] = time.time()
+        try:
+            return watch()
+        except Exception as e:  # noqa: BLE001  (a watch that cannot answer is a reason to stop)
+            return f"watch failed: {type(e).__name__}: {e}"
+
     th = threading.Thread(target=work, daemon=True)
     th.start()
     try:
         while th.is_alive():
             st = cell.state()
+            sample(st)
             pos = [math.degrees(v) for v in st["position"][:6]]
+            why = watched()
+            if why:
+                cell.stop()
+                th.join(2.0)
+                st = cell.state()
+                return {"ok": False, "reason": f"STOP: {why}", "stopped_by_watch": why, "q_before": s0["position"][:6],
+                        "q_after": st["position"][:6], "tcp_after": list(st["tcp_pose"][:7])}
             if st.get("mode") != "ready" or any(p < a or p > b for p, a, b in zip(pos, lo, hi)):
                 cell.stop()
                 th.join(2.0)
@@ -75,6 +105,11 @@ def monitored_move_j(cell, q_target, speed, tol_deg=ENVELOPE_DEG, poll_s=0.1, sl
         raise
     th.join()
     st = cell.state()
+    sample(st)
+    why = watched(force=True)
+    if why:  # the move ended: the arm already stands, no STOP (it would disable the arm for nothing)
+        return {"ok": False, "reason": f"after the move: {why}", "stopped_by_watch": why, "q_before": s0["position"][:6],
+                "q_after": st["position"][:6], "tcp_after": list(st["tcp_pose"][:7])}
     res = {"q_before": list(s0["position"][:6]), "q_after": list(st["position"][:6]), "tcp_after": list(st["tcp_pose"][:7]),
            "secs": round(time.time() - t0, 2)}
     res["joint_err_deg"] = float(max(abs(math.degrees(a) - b) for a, b in zip(st["position"][:6], t)))
@@ -117,7 +152,7 @@ class FakeCell:
 
     def gripper_move(self, width, force):
         self.events.append(("gripper_move", width, force))
-        if width >= 0.05:
+        if width >= 0.05 or width > self.close_width + 0.005:   # open, or open to a width (the 25 mm release at the port)
             self.width, self.detect = width, False
         else:
             self.width, self.detect = self.close_width, self.close_detect
@@ -159,7 +194,8 @@ class StreamFrames:
         if s.get("moving"):
             raise RuntimeError("the arm is moving: no grab")
         out = {"tag": tag, "t": time.strftime("%H:%M:%S"), "mode": s.get("mode"), "tcp_pose": s.get("tcp_pose"),
-               "position": s.get("position"), "source": stream_fresh.STREAM}
+               "position": s.get("position"), "source": stream_fresh.STREAM,
+               "backend": os.environ.get("VISION_BACKEND", "cell")}
         for cam in ("cam1", "cam2"):
             data, meta = stream_fresh.fresh_jpeg(cam)
             (self.set / cam).mkdir(parents=True, exist_ok=True)

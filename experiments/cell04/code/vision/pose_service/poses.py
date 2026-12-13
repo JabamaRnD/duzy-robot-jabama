@@ -30,6 +30,9 @@ def load_key_poses(path=KEY_POSES):
 
 def match_pose(joints, poses, tol_deg=TOL_DEG, moving=False):
     """-> {"pose": name|None, "aliases": [...], "dist_deg": max abs joint difference to the nearest pose, "nearest": name}"""
+    if joints is not None and any(v is None for v in joints):
+        joints = None  # a partial state read (seen live: a None joint crashed the service)
+    poses = [(n, pj) for n, pj in poses if pj is not None and all(v is not None for v in pj)]
     if joints is None or not poses:
         return {"pose": None, "aliases": [], "dist_deg": None, "nearest": None, "reason": "no joints"}
     dists = [(max(abs(a - b) for a, b in zip(joints, pj)), name) for name, pj in poses]

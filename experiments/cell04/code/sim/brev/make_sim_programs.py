@@ -2,6 +2,8 @@
 """Joint sequences for the Isaac Sim replay (C12): writes code/sim/brev/programs/*.json.
 
   run5_recorded.json   the recorded reference trajectory (trajectories/pullplace_ref.json, 10 Hz, standstills cut)
+  run5_direct.json     the same through lift_up -> align_j6 -> lin_pre_insert (the path that hit the NIC bracket on 2026-12-12
+                       22:20, pedal STOP): the control case for the clearance check
   run5_side.json       the stage program through the key poses, with the side approach of
                        programs/pullplace-reference/side_approach.json in place of lift_up -> align_j6 -> lin_pre_insert;
                        joint-linear segments at most STEP_RAD per sample (move_l segments are short, so the joint
@@ -31,12 +33,12 @@ def recorded():
     return {"name": "run5_recorded", "rate_hz": t["rate_hz"], "samples": s}
 
 
-def side():
+def side(direct=False):
     items = json.load(open(REF / "key_poses.json"))["items"]
     via = json.load(open(REF / "side_approach.json"))["via"]
     seq = []  # (label, joints or None, width)
     width = 0.11
-    skip = {"align_j6"}
+    skip = set() if direct else {"align_j6"}
     for it in items:
         if it["kind"] == "gripper":
             width = float(it.get("measured_width_m") or it.get("asked_width_m") or width)
@@ -46,7 +48,7 @@ def side():
         if name in skip:
             continue
         seq.append((name, np.array(it["joints"]), width))
-        if name == "lift_up":
+        if name == "lift_up" and not direct:
             for v in via:
                 seq.append((v["name"], np.array(v["joints"]), width))
     samples, q_prev = [], None
@@ -65,11 +67,11 @@ def side():
         s = dict(s)
         s["k"] = i
         samples[i] = s
-    return {"name": "run5_side", "rate_hz": 10.0, "samples": samples}
+    return {"name": "run5_direct" if direct else "run5_side", "rate_hz": 10.0, "samples": samples}
 
 
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
-    for p in (recorded(), side()):
+    for p in (recorded(), side(), side(direct=True)):
         json.dump(p, open(OUT / f"{p['name']}.json", "w"))
         print(p["name"], len(p["samples"]), "samples")

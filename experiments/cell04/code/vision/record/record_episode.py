@@ -49,7 +49,10 @@ import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
 TASK = HERE.parents[2]
-DEFAULT_STREAM = "http://127.0.0.1:8091"
+sys.path.append(str(HERE.parent))  # code/vision, appended (no shadowing)
+import backend  # noqa: E402  (KIT-ADR-015 am.1: VISION_BACKEND=cell|sim; sim episodes go to episodes_own-sim, source "sim")
+
+DEFAULT_STREAM = backend.stream_url()
 DEFAULT_TASK = "c02 pull the SFP plug out of its holder"
 CAMERAS = ("cam1", "cam2")
 JPEG_QUALITY = 90
@@ -72,10 +75,10 @@ def episodes_root():
                                 capture_output=True, text=True, check=True).stdout.strip()
         root = pathlib.Path(common).parent / "TASK-realization"
         if root.is_dir():
-            return root / "local-only" / "episodes_own"
+            return root / "local-only" / ("episodes_own" + backend.state_dir_suffix())
     except (OSError, subprocess.CalledProcessError):
         pass
-    return TASK / "local-only" / "episodes_own"
+    return TASK / "local-only" / ("episodes_own" + backend.state_dir_suffix())
 
 
 # ---------------------------------------------------------------- read-only cell
@@ -95,6 +98,9 @@ class ReadOnlyCell:
 def default_cell_factory(host=None, token=None, port=5560):
     sys.path.insert(0, str(TASK / "code" / "cell" / "forgisx-cell-api"))
     from cell_api import Cell
+    if backend.is_sim():  # the SimCell: its own host, port and token (never the real cell's)
+        ep = backend.endpoint()
+        return lambda: Cell(ep["host"], ep["token"], port=ep["port"], timeout_s=3.0)
     host = host or os.environ.get("CELL_HOST", "192.168.252.29")
     token = token or os.environ.get("CELL_TOKEN")
     if not token:
@@ -379,7 +385,7 @@ class EpisodeRecorder:
         meta = {"episode": self.dir.name, "task": self.task, "task_norm": norm_task(self.task), "outcome": self.outcome, "score": self.score,
                 "fps": self.rate, "achieved_fps": achieved, "joint_names": (self.ticks[0]["state"].get("joint_names") if self.ticks else None),
                 "n_steps": n, "cameras": list(self.cameras), "size": None, "image_quality": self.quality, "freedrive_share": None,
-                "started_wall": getattr(self, "wall0", None), "source": {"recorder": "code/vision/record/record_episode.py", **facts}}
+                "started_wall": getattr(self, "wall0", None), "source": {"recorder": "code/vision/record/record_episode.py", "backend": backend.name(), "origin": backend.source(), **facts}}
         (self.dir / "meta.json").write_text(json.dumps(meta, indent=1, default=str) + "\n")
         self.log(f"episode {self.dir.name}: {n} steps, outcome {self.outcome}, stale {stale_n}, cam fps {facts['cam_frames_per_s']}, state {facts['state_per_s']} Hz")
         return meta
@@ -427,7 +433,8 @@ def export_intermediate(episodes, out, outcomes=("success",), size=224, max_age_
         np.savez(e / "steps.npz", **cut)
         m2 = {**meta, "n_steps": int(len(idx)), "size": size, "export": {"max_age_ms": max_age_ms, "dropped_steps": int(n - len(idx))}}
         (e / "meta.json").write_text(json.dumps(m2, indent=1, default=str) + "\n")
-        kept.append({"episode": d.name, "n_steps": m2["n_steps"], "outcome": oc, "task_norm": meta["task_norm"]})
+        kept.append({"episode": d.name, "n_steps": m2["n_steps"], "outcome": oc, "task_norm": meta["task_norm"],
+                     "source": (meta.get("source") or {}).get("origin", "real")})
         log(f"exported {d.name}: {m2['n_steps']} of {n} steps")
     (out / "index.json").write_text(json.dumps({"kept": kept, "skipped": skipped, "filters": {"outcomes": list(outcomes), "min_score": None,
                                                 "cameras": list(CAMERAS), "size": size, "max_age_ms": max_age_ms}}, indent=1) + "\n")

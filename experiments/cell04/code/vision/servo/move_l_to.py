@@ -11,7 +11,7 @@ import argparse, json, math, os, pathlib, sys, threading, time
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 import guard  # noqa: E402
-from cell_api import Cell  # noqa: E402
+import backend  # noqa: E402  (KIT-ADR-015 am.1: VISION_BACKEND=cell|sim)
 
 PROG = HERE.parents[2] / "programs" / "pullplace-reference" / "key_poses.json"
 
@@ -28,12 +28,15 @@ def main():
     ap.add_argument("pose")
     ap.add_argument("--speed", type=float, default=0.01)
     ap.add_argument("--max-dist", type=float, default=0.15)
+    backend.add_cli(ap)
     a = ap.parse_args()
+    backend.apply_cli(a)
     if not 0 < a.speed <= 0.02:
         sys.exit("speed must be in (0, 0.02] m/s")
     kp = {i["name"]: i for i in json.load(open(PROG))["items"] if i["kind"] == "pose"}
     tgt = kp[a.pose]
-    c = Cell(os.environ.get("CELL_HOST", "192.168.252.29"), os.environ["CELL_TOKEN"], timeout_s=10.0)
+    c = backend.cell(timeout_s=10.0)
+    print(backend.describe())
     s0 = c.state()
     if s0["mode"] != "ready":
         sys.exit(f"not ready: {s0['mode']}")

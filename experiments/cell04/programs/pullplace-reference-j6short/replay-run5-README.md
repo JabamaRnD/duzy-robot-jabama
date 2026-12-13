@@ -3,7 +3,7 @@
 Replay of the taught run `TASK-realization/_tasks/2026-12-12-c03-kitting/01-cell-grasp/part-1/runs/2026-12-12-16-teach-run5` (KIT-ADR-004), mode key poses.
 
 - Command line: `replay.py TASK-realization/_tasks/2026-12-12-c03-kitting/01-cell-grasp/part-1/runs/2026-12-12-16-teach-run5 --speed 0.15 --lin-speed 0.01 --force-limit 1000000 --force-jump 0 --yes`
-- Operator: pc2b; PC pc2b-ThinkBook-15-G4-IAP
+- Operator: BB
 - Cell: UFactory_850_3 (label 04), host 192.168.252.29:5560
 - Start / end: 2026-12-12T18:04:48.326+01:00 / 2026-12-12T18:08:14.065+01:00
 - Code: copy in `code/` (`code/VERSION.txt`: git sha 339fd87463e8e70e8a082370e674f3a333ade9bb, dirty True, cell_api 0.4.0)

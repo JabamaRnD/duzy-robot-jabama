@@ -13,11 +13,19 @@ import unittest
 import urllib.request
 from unittest import mock
 
+import importlib.util
+
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import client  # noqa: E402
-import pose_service as S  # noqa: E402
 import poses as P  # noqa: E402
+
+# pose_service.py is loaded by file path: under pytest (rootdir code/vision, prepend import mode) this file is imported as
+# pose_service.test_pose_service, so the name "pose_service" is already the PACKAGE (this directory), not the module
+# pose_service.py; a plain "import pose_service" then has no PoseService. Loading by path works for pytest and unittest alike.
+_spec = importlib.util.spec_from_file_location("pose_service_impl", HERE / "pose_service.py")
+S = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(S)
 
 KEY = P.load_key_poses()
 J = dict(KEY)

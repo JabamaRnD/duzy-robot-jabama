@@ -20,6 +20,10 @@ STEP_MM = 2.0
 
 
 def local_only_root():
+    """local-only/ of the MAIN checkout; env VISION_LOCAL_ONLY overrides it (offline tests point it at a tmp dir)"""
+    import os
+    if os.environ.get("VISION_LOCAL_ONLY"):
+        return pathlib.Path(os.environ["VISION_LOCAL_ONLY"])
     here = pathlib.Path(__file__).resolve().parent
     try:
         common = subprocess.run(["git", "-C", str(here), "rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -79,7 +83,12 @@ def px_to_mm(offset_px, J_inv):
 
 
 def jacobian_path(pose, root=None):
-    return (pathlib.Path(root) if root else local_only_root() / "vision" / "jacobians") / f"{pose}.json"
+    """default root: local-only/vision/jacobians, or jacobians-sim under VISION_BACKEND=sim (KIT-ADR-015 am.1: the sim never overwrites
+    the real arm's measured Jacobian)"""
+    if not root:
+        import os
+        root = local_only_root() / "vision" / ("jacobians-sim" if os.environ.get("VISION_BACKEND", "cell").strip().lower() == "sim" else "jacobians")
+    return pathlib.Path(root) / f"{pose}.json"
 
 
 def save_jacobian(pose, fit, extra=None, root=None):

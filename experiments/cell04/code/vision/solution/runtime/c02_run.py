@@ -45,6 +45,7 @@ for p in (str(HERE), str(VISION), str(TOOLS), str(VISION / "c1"), str(TASK / "co
     if p not in sys.path:
         sys.path.insert(0, p)
 
+import backend  # noqa: E402  (KIT-ADR-015 am.1: VISION_BACKEND=cell|sim)
 import guard  # noqa: E402  (KIT-ADR-012)
 import seg_check  # noqa: E402
 from servo import first_plug as fpm  # noqa: E402
@@ -57,8 +58,11 @@ RETREAT_HOME = VISION / "servo" / "retreat_home.py"
 MOVE_L_TO = VISION / "servo" / "move_l_to.py"
 PROGRAM = fpm.PROGRAM
 PROGRAM_REL = fpm.PROGRAM_REL
-SIDE_OUT = ["side_w1_retreat", "side_w2_reorient", "side_v_above_pre_insert"]
-SIDE_BACK = ["side_v_above_pre_insert", "side_w2_reorient", "side_w1_retreat", "start"]
+# KIT-ADR-004 am.7 (cable wind): the J4 / J6 counter-turn is spent next to lift_up (J5 ~ 0), the reorient in three steps; every segment <= 65 deg. The empty-gripper
+# retreat ends lift-side at the hover pre_connector1 (w0a -> pre_connector1 70 deg, pre_connector1 -> start 96 deg, am.8) instead of w0a -> start (165 deg)
+SIDE_OUT = ["side_w0a_wrist_trade", "side_w0b_wrist_trade", "side_w0c_wrist_trade", "side_w1_retreat", "side_w1a_reorient", "side_w1b_reorient", "side_w2_reorient",
+            "side_v_above_pre_insert"]
+SIDE_BACK = list(reversed(SIDE_OUT)) + ["pre_connector1", "start"]
 PULL_ARGS = ["--force-limit", "1000000", "--force-jump", "0", "--yes", "--speed", "0.25", "--lin-speed", "0.02"]
 INSERT_ARGS = ["--force-limit", "1000000", "--force-jump", "0", "--yes", "--speed", "0.15", "--lin-speed", "0.01"]
 APPROACH_SPEED, SIDE_SPEED, DESCEND_SPEED = "0.25", "0.15", "0.01"
@@ -66,6 +70,17 @@ INSERT_STEPS = ("lin_at_port2", "insert", "lin_insert_final", "lin_insert_deep")
 RUNS_REL = goals.RUNS_REL
 ACCEPT_RESIDUAL_MM = 1.0       # carried into the grasp after the last correction iteration (first_plug allows at most 2.0)
 STALL_FACTOR = 1.5
+
+
+def insert_args(a):
+    """INSERT_ARGS with --insert-lin-speed (m/s) when given: the straight moves of S6 (lin_pre_insert -> lin_at_port2 = Port A ...)"""
+    v = getattr(a, "insert_lin_speed", None)
+    if v is None:
+        return list(INSERT_ARGS)
+    out = list(INSERT_ARGS)
+    out[out.index("--lin-speed") + 1] = f"{v:g}"
+    return out
+
 STALL_FALLBACK = {"force_n": 100.0, "final_err_deg": 0.1, "tcp_gap_mm": 5.0}
 SEATED_MIN_CONF = 0.5
 RECORD_WAIT_S = 60.0
@@ -202,7 +217,7 @@ def run_child(cmd, env, log_path, echo=print):
 
 def next_run_dir(runs, today=None):
     import teach_record as tr
-    return pathlib.Path(str(tr.next_run_dir(runs, "c02run", "x", today)).rsplit("-x", 1)[0])
+    return pathlib.Path(str(tr.next_run_dir(runs, backend.label("c02run"), "x", today)).rsplit("-x", 1)[0])  # c02run-sim in sim
 
 
 # ---------------------------------------------------------------- first_plug reuse
@@ -289,7 +304,7 @@ class C02Run:
     def event(self, rec):
         if self.out is not None and self.out.is_dir():
             with open(self.out / "states.jsonl", "a") as fh:
-                fh.write(json.dumps(rec, default=str) + "\n")
+                fh.write(json.dumps(backend.stamp(dict(rec)), default=str) + "\n")
 
     def state(self, name, fn):
         self.cur_state = name
@@ -421,7 +436,7 @@ class C02Run:
 
     def child(self, name, cmd):
         self.moved = True
-        env = dict(os.environ)
+        env = backend.child_env()  # sim: the children get the SimCell host and token, never the real ones
         rc = self.runner(cmd, env, self.out / f"{name}.log", self.log)
         if rc != 0:
             raise fpm.Abort(f"{name} exited with rc {rc} (the tool sent stop() on a fault)")
@@ -435,6 +450,10 @@ class C02Run:
             cmd += ["--to-pose", to]
         if not record:
             cmd += ["--no-cell-record"]
+        if backend.is_sim():  # replay.py defaults to the real cell's address: in sim it is told the SimCell's
+            if "--no-cell-record" not in cmd:  # the SimCell has no record_start / record_stop (sim-world, 2026-12-13)
+                cmd += ["--no-cell-record"]
+            cmd += backend.child_args()
         return cmd
 
     def _ref_from_goals(self, pose):
@@ -628,7 +647,7 @@ class C02Run:
     def s6_insert(self):
         self._free_recorder()  # the replay records its own episode
         run_dir = self.out / "s6-insert"
-        self.child("s6-insert", self.replay_cmd(run_dir, frm="lin_pre_insert", to="lin_retreat", record=True, speed_args=INSERT_ARGS))
+        self.child("s6-insert", self.replay_cmd(run_dir, frm="lin_pre_insert", to="lin_retreat", record=True, speed_args=insert_args(self.a)))
         lim, n = stall_limits(self.insert_runs_dir)
         taught = {n_: self.taught[n_]["tcp_pose"][:3] for n_ in INSERT_STEPS if n_ in self.taught}
         self.stall = analyse_insert(run_dir, lim, taught)
@@ -833,7 +852,7 @@ def dry_run(a, log=print, runner=run_child):
     lim, n = stall_limits(TASK / RUNS_REL)
     p(f"stall limits for S6 (from {n} successful earlier runs, x{STALL_FACTOR}; fallback when none): {lim}")
     steps = [("S1 APPROACH", ["--to-pose", "approach1"], PULL_ARGS), ("S3 GRASP+PULL (plain)", ["--from-pose", "approach1", "--to-pose", "lift_up"], PULL_ARGS),
-             ("S6 INSERT", ["--from-pose", "lin_pre_insert", "--to-pose", "lin_retreat"], INSERT_ARGS)]
+             ("S6 INSERT", ["--from-pose", "lin_pre_insert", "--to-pose", "lin_retreat"], insert_args(a))]
     env = dict(os.environ)
     env.pop("CELL_TOKEN", None)
     for name, sel, sp in steps:
@@ -864,9 +883,13 @@ def parse(argv=None):
     ap.add_argument("--record-episode", action="store_true",
                     help="record one own episode per pass (S1..S3, start -> lift_up) from the Jetson stream + read-only state into local-only/episodes_own (KIT-ADR-010 am.3)")
     ap.add_argument("--yes", action="store_true", help='skip the typed "go" (KIT-ADR-013: autonomous motion)')
+    ap.add_argument("--insert-lin-speed", type=float, default=None,
+                    help="S6: m/s of the straight insert moves (default 0.01 of INSERT_ARGS; C14: 0.005 = 5 mm/s to lin_at_port2)")
     ap.add_argument("--host", default="192.168.252.29")
     ap.add_argument("--port", type=int, default=5560)
+    backend.add_cli(ap)
     a = ap.parse_args(argv)
+    backend.apply_cli(a)
     a.live, a.recover, a.jacobian, a.accept_residual_mm, a.lift_only, a.out = True, False, None, ACCEPT_RESIDUAL_MM, False, None
     return a
 
@@ -878,12 +901,12 @@ def main(argv=None):
         return 3
     if a.dry_run:
         return dry_run(a)
-    from cell_api import Cell
-    token = os.environ.get("CELL_TOKEN")
-    if not token:
-        print("set CELL_TOKEN first (export CELL_TOKEN=...)")
+    try:
+        cell = backend.cell(timeout_s=10.0, port=a.port, host=a.host)
+    except backend.BackendError as e:
+        print(f"{e} (export CELL_TOKEN=..., or --backend sim)")
         return 3
-    cell = Cell(os.environ.get("CELL_HOST", a.host), token, port=a.port, timeout_s=10.0)
+    print(backend.describe())
     if not a.yes and input('Someone at the E-stop, plug 1 in its holder, board clear. The arm will MOVE. Type "go": ').strip().lower() != "go":
         print("not confirmed")
         return 3
@@ -903,7 +926,7 @@ def main(argv=None):
         for k in range(1, a.runs + 1):
             a.run_no = k
             out = next_run_dir(TASK / RUNS_REL)
-            print(f"c02_run: run {k}/{a.runs}, LIVE, correct {a.correct}\n  folder: {out}")
+            print(f"c02_run: run {k}/{a.runs}, LIVE ({backend.name()}), correct {a.correct}\n  folder: {out}")
             run = C02Run(a, cell=cell, out=out, runs_md=TASK / "runs" / "RUNS.md", previous_seated=seated)
             result, rc = run.execute()
             seated = bool(run.seated)

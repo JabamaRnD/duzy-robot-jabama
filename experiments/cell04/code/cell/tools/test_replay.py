@@ -264,6 +264,37 @@ class PlanTests(unittest.TestCase):
         self.assertAlmostEqual(slowed["duration_s"], 4.0)
 
 
+class SplitMoveL(unittest.TestCase):
+    """KIT-ADR-015 am.1 / C14 in sim: a move_l longer than the cell's 0.25 m limit becomes straight parts of at most 0.20 m"""
+
+    def items(self, far):
+        q = lambda k: [START[0] + D(k * 5)] + START[1:]
+        return [pose_item("lin_retreat_up2", q(0), [0.72, 0.118, 0.18], t=0.0, idx=0),
+                pose_item("lin_retreat", q(1), [0.65, -0.18 if far else 0.0, 0.28], t=1.0, idx=1)]
+
+    def test_long_move_l_is_split_on_the_line(self):
+        steps, notes = rp.build_key_plan(self.items(True), [], 0.2, 0.02, None)
+        lin = [s for s in steps if s["kind"] == "move_l"]
+        a, b = steps[0]["pose"], self.items(True)[1]["tcp_pose"]
+        self.assertEqual(len(lin), math.ceil(rp.tcp_dist(a, b) / rp.MOVE_L_PART_M))
+        self.assertEqual(lin[-1]["name"], "lin_retreat")
+        self.assertEqual(lin[-1]["pose"], b)
+        self.assertEqual(lin[-1]["joints"], self.items(True)[1]["joints"])
+        prev = a
+        for s in lin:
+            self.assertLessEqual(rp.tcp_dist(prev, s["pose"]), rp.MOVE_L_PART_M + 1e-9)
+            self.assertLess(rp.seg_dist(s["pose"][:3], a[:3], b[:3]), 1e-9)  # every part ends on the straight line
+            self.assertAlmostEqual(sum(v * v for v in s["pose"][3:7]), 1.0, places=9)
+            prev = s["pose"]
+        self.assertTrue(any("split into" in n for n in notes))
+
+    def test_short_move_l_unchanged(self):
+        steps, notes = rp.build_key_plan(self.items(False), [], 0.2, 0.02, None)
+        lin = [s for s in steps if s["kind"] == "move_l"]
+        self.assertEqual([s["name"] for s in lin], ["lin_retreat"])
+        self.assertFalse(any("split into" in n for n in notes))
+
+
 class RunTests(Base):
     def test_dry_run_calls_no_motion(self):
         cell = FakeCell()

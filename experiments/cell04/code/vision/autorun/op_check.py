@@ -53,9 +53,10 @@ import numpy as np
 HERE = pathlib.Path(__file__).resolve().parent
 TASK_REALIZATION = HERE.parents[2]
 sys.path[:0] = [str(HERE.parent / "servo"), str(HERE.parent / "supervisor"), str(HERE.parent)]
+import backend  # noqa: E402  (KIT-ADR-015 am.1: VISION_BACKEND=cell|sim)
 
 REFS = HERE / "refs"
-STREAM = os.environ.get("CAM_STREAM", "http://127.0.0.1:8091")
+STREAM = backend.stream_url()
 ENDPOINT = os.environ.get("COSMOS_ENDPOINT", "http://127.0.0.1:8000/v1")
 
 EXIT = {"proceed": 0, "retry": 10, "abort": 20}
@@ -117,7 +118,7 @@ def decide(checks, attempt=1):
 def result(op, checks, evidence, t0, attempt=1, **extra):
     r = {"op": op, "decision": decide(checks, attempt), "checks": checks, "evidence": [str(e) for e in evidence if e],
          "ms": int((time.monotonic() - t0) * 1000), "attempt": attempt,
-         "t": datetime.datetime.now().isoformat(timespec="milliseconds")}
+         "t": datetime.datetime.now().isoformat(timespec="milliseconds"), "backend": backend.name()}
     r.update(extra)
     return r
 
@@ -211,22 +212,37 @@ def cosmos_fingers(cam2_bgr, timeout=10.0):
 
 
 # ------------------------------------------------------------------ numeric image checks
+def column_params():
+    """the column test's ROI, thresholds and background of the selected backend (backend.cam1_params): cell = the constants above,
+    unchanged; sim = refs/sim/roi_sim.json "holder_column" (BackendError when missing)"""
+    return backend.cam1_params("holder_column", {"REFS_DIR": str(REFS), "BG": "holder_column_bg.png", "CAM1_SIZE": CAM1_SIZE, "COL_ROI": COL_ROI,
+                                                 "COL_DIFF": COL_DIFF, "COL_WIN": COL_WIN, "COL_STRIP_MIN": COL_STRIP_MIN, "COL_X": COL_X,
+                                                 "COL_GXGY_MIN": COL_GXGY_MIN, "COL_OCCLUDED": COL_OCCLUDED})
+
+
 def holder_column(cam1_bgr, bg_gray=None):
-    """the column above the right holder: {"strip", "strip_x", "changed", "gx_gy", "state": UPRIGHT|NOT_UPRIGHT|OCCLUDED}"""
+    """the column above the right holder: {"strip", "strip_x", "changed", "gx_gy", "state": UPRIGHT|NOT_UPRIGHT|OCCLUDED|NO_REFERENCE}
+    NO_REFERENCE: the backend has no column ROI / background (sim without refs/sim/roi_sim.json): unknown, like OCCLUDED (fail closed)"""
+    try:
+        P = column_params()
+    except backend.BackendError as e:
+        return {"state": "NO_REFERENCE", "error": str(e)}
     if bg_gray is None:
-        bg_gray = cv2.imread(str(REFS / "holder_column_bg.png"), cv2.IMREAD_GRAYSCALE)
-    g = cv2.cvtColor(cv2.resize(cam1_bgr, CAM1_SIZE, interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(float)
-    y0, y1, x0, x1 = COL_ROI
+        bg_gray = cv2.imread(str(pathlib.Path(P["REFS_DIR"]) / P["BG"]), cv2.IMREAD_GRAYSCALE)
+        if bg_gray is None:
+            return {"state": "NO_REFERENCE", "error": f"missing background {pathlib.Path(P['REFS_DIR']) / P['BG']}"}
+    g = cv2.cvtColor(cv2.resize(cam1_bgr, tuple(P["CAM1_SIZE"]), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY).astype(float)
+    y0, y1, x0, x1 = P["COL_ROI"]
     reg = g[y0:y1, x0:x1]
-    d = np.abs(reg - bg_gray.astype(float)) > COL_DIFF
-    prof = np.convolve(d.mean(axis=0), np.ones(COL_WIN) / COL_WIN, "same")
+    d = np.abs(reg - bg_gray.astype(float)) > P["COL_DIFF"]
+    prof = np.convolve(d.mean(axis=0), np.ones(P["COL_WIN"]) / P["COL_WIN"], "same")
     i = int(np.argmax(prof))
     gx = float(np.abs(cv2.Sobel(reg, cv2.CV_64F, 1, 0)).mean())
     gy = float(np.abs(cv2.Sobel(reg, cv2.CV_64F, 0, 1)).mean())
     out = {"strip": round(float(prof[i]), 3), "strip_x": x0 + i, "changed": round(float(d.mean()), 3), "gx_gy": round(gx / (gy + 1e-6), 2)}
-    if out["changed"] > COL_OCCLUDED:
+    if out["changed"] > P["COL_OCCLUDED"]:
         out["state"] = "OCCLUDED"
-    elif out["strip"] >= COL_STRIP_MIN and COL_X[0] <= out["strip_x"] <= COL_X[1] and out["gx_gy"] >= COL_GXGY_MIN:
+    elif out["strip"] >= P["COL_STRIP_MIN"] and P["COL_X"][0] <= out["strip_x"] <= P["COL_X"][1] and out["gx_gy"] >= P["COL_GXGY_MIN"]:
         out["state"] = "UPRIGHT"
     else:
         out["state"] = "NOT_UPRIGHT"
@@ -287,7 +303,7 @@ def after_grasp_pull(gripper, cam1_bgr, attempt=1, holder=None, evidence=(), **e
     col = holder_column(cam1_bgr)
     # OCCLUDED (the held plug and the fingers hang in the column at lift_up of pullplace-reference-j6short, measured on 0020 / 0022):
     # no information, Cosmos then decides alone and stays HARD
-    col_ok = None if col["state"] == "OCCLUDED" else col["state"] != "UPRIGHT"
+    col_ok = None if col["state"] in ("OCCLUDED", "NO_REFERENCE") else col["state"] != "UPRIGHT"
     checks.append(chk("holder_column_not_upright", col["state"], "not UPRIGHT (UPRIGHT = the plug still stands in the holder)",
                       col_ok, INFO if col_ok is None else HARD, **{k: v for k, v in col.items() if k != "state"}))
     h = holder(cam1_bgr) if holder else None
@@ -304,7 +320,7 @@ def holder_upright(op, cam1_bgr, attempt=1, holder=None, bg_gray=None, evidence=
     """after_put_back / before_round: plug standing upright in the holder (numeric, decisive) + Cosmos FULL (warning)"""
     t0 = time.monotonic()
     col = holder_column(cam1_bgr, bg_gray)
-    ok = None if col["state"] == "OCCLUDED" else col["state"] == "UPRIGHT"
+    ok = None if col["state"] in ("OCCLUDED", "NO_REFERENCE") else col["state"] == "UPRIGHT"
     checks = [chk("holder_column_upright", col["state"], "UPRIGHT", ok, HARD, **{k: v for k, v in col.items() if k != "state"})]
     if holder is not None:
         h = holder(cam1_bgr)
@@ -413,7 +429,7 @@ def force_norm(wrench):
 # ------------------------------------------------------------------ live inputs
 def cell():
     from cell_api import Cell
-    return Cell(os.environ.get("CELL_HOST", "192.168.252.29"), os.environ["CELL_TOKEN"], timeout_s=10.0)
+    return backend.cell(timeout_s=10.0)
 
 
 def gripper_state_retry(c, n=5):
@@ -452,7 +468,7 @@ def grab(set_dir, tag, c=None, min_new=2, timeout_s=20.0):
     out = pathlib.Path(set_dir)
     rec = {"tag": tag, "t": time.strftime("%H:%M:%S"), "mode": s["mode"], "tcp_pose": s["tcp_pose"], "position": s["position"],
            "gripper": {k: v for k, v in (gripper_state_retry(c) or {}).items() if isinstance(v, (int, float, bool)) and v == v},
-           "source": STREAM, "fresh": fresh, "wait_ms": int((time.monotonic() - t0) * 1000),
+           "source": STREAM, "backend": backend.name(), "fresh": fresh, "wait_ms": int((time.monotonic() - t0) * 1000),
            "frames_new": {k: f[k] - f0[k] for k in f0}, "age_ms": {k: stats[k].get("age_ms") for k in f0}}
     for cam in ("cam1", "cam2"):
         (out / cam).mkdir(parents=True, exist_ok=True)

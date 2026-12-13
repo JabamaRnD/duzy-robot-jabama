@@ -30,7 +30,16 @@ def local_only_root() -> pathlib.Path:
 
 
 def adaptive_dir(root=None) -> pathlib.Path:
-    return pathlib.Path(root) if root else local_only_root() / "vision" / "adaptive"
+    """default: local-only/vision/adaptive, or adaptive-sim under VISION_BACKEND=sim (KIT-ADR-015 am.1: sim rounds never train the real arm)"""
+    import backend
+    return pathlib.Path(root) if root else local_only_root() / "vision" / ("adaptive" + backend.state_dir_suffix())
+
+
+def seated_dir() -> pathlib.Path:
+    """the seated references (plug in the holder, gripper open): refs_seated (captured on the real arm) or, under VISION_BACKEND=sim,
+    refs_seated_sim (SimCell renders; KIT-ADR-015 am.1: a render is never compared with a photo of the real cell)"""
+    import backend
+    return HERE / ("refs_seated_sim" if backend.is_sim() else "refs_seated")
 
 
 def models_dir() -> pathlib.Path:

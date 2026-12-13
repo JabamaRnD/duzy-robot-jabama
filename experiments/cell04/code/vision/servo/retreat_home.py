@@ -9,7 +9,8 @@ Written 2026-12-12 22:21 after a pedal STOP on the way align_j6 -> lin_pre_inser
 """
 import argparse, json, math, os, pathlib, sys, threading, time
 
-from cell_api import Cell
+sys.path.append(str(pathlib.Path(__file__).resolve().parents[1]))  # code/vision, appended (no shadowing)
+import backend  # noqa: E402  (KIT-ADR-015 am.1: VISION_BACKEND=cell|sim)
 
 PROG = pathlib.Path(__file__).resolve().parents[3] / "programs" / "pullplace-reference" / "key_poses.json"
 TOL_DEG = 5.0
@@ -31,14 +32,17 @@ def main():
     ap.add_argument("--speed", type=float, default=0.1)
     ap.add_argument("--recover", action="store_true")
     ap.add_argument("--program", default=None, help="program folder with key_poses.json (default pullplace-reference)")
+    backend.add_cli(ap)
     a = ap.parse_args()
+    backend.apply_cli(a)
     if not 0 < a.speed <= 0.15:
         sys.exit("speed must be in (0, 0.15] rad/s")
     kp = poses(pathlib.Path(a.program) / "key_poses.json" if a.program else PROG)
     for n in a.via:
         if n not in kp:
             sys.exit(f"unknown pose {n}")
-    c = Cell(os.environ.get("CELL_HOST", "192.168.252.29"), os.environ["CELL_TOKEN"], timeout_s=10.0)
+    c = backend.cell(timeout_s=10.0)
+    print(backend.describe())
     s = c.state()
     if s["mode"] != "ready" and a.recover:
         print("recover:", c.recover()); time.sleep(1); print("enable:", c.enable(True)); time.sleep(1); s = c.state()

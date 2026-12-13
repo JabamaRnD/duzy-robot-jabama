@@ -36,7 +36,7 @@ import sys
 
 import numpy as np
 
-from common import VISION, adaptive_dir
+from common import VISION, adaptive_dir, seated_dir
 
 GOAL_SIZE = (1024, 768)
 PLUG_TEMPLATE = (250, 480, 470, 570)   # y0, y1, x0, x1 in 1024x768 cam2 (op_check.py: the plug between the fingers)
@@ -47,7 +47,7 @@ ALIGN_MM, ALIGN_DEG = 0.5, 2.0
 SEAT_TCP_MM = 0.5
 MIN_CONF = 0.5
 REF_CAM2, REF_CAM1 = "cam2_pull_out_aligned.jpg", "cam1_pull_out_aligned.jpg"
-SEATED = pathlib.Path(__file__).resolve().parent / "refs_seated"   # captured on the arm by the main session, plug in the holder, gripper open
+SEATED = seated_dir()   # refs_seated (captured on the arm by the main session, plug in the holder, gripper open); refs_seated_sim in sim
 SEATED_CAM2, SEATED_CAM1 = SEATED / "cam2" / "seated_at_pull_out.jpg", SEATED / "cam1" / "seated_at_pull_out.jpg"
 SEAT_STRIP = (300, 480, 490, 600)   # y0, y1, x0, x1 (1024x768 cam2 at pull_out): the seated plug column between the open fingers
 SEAT_STRIP_MAX = 45.0               # PROVISIONAL: mean abs grey diff vs the seated reference (+-12 px search); see the note in seated_strip()
@@ -74,6 +74,35 @@ def plug_shift(cur_bgr, ref_bgr):
     res = cv2.matchTemplate(c[sy0:sy1, sx0:sx1], r[ty0:ty1, tx0:tx1], cv2.TM_CCOEFF_NORMED)
     _, mx, _, loc = cv2.minMaxLoc(res)
     return float(sx0 + loc[0] - tx0), float(sy0 + loc[1] - ty0), float(mx)
+
+
+HELD_FRAME = (960, 720)   # the pixel frame of the measured approach1 Jacobian (jacobians/approach1.json "pixel_frame")
+
+
+def held_plug_shift(cur_bgr, ref_bgr, jac=None):
+    """the plug between the fingers now vs a held-plug reference taken by the same gripper camera (S1: cam2 at approach1, fingers closed
+    on the seated plug): subpixel phase correlation of the plug crop (PLUG_TEMPLATE, 1024x768) plus the integer template match as a
+    cross-check; with a measured approach1 Jacobian (pixel frame 960x720) also mm: d = -Jinv @ px (the plug moving by d in the tool
+    frame shifts its image by -J d, the sign convention of the scene Jacobian). The crop also holds background: at S3 (same pose as
+    S1) the background is the same, at S2 it is not, so read S2 values together with the stills."""
+    import cv2
+    y0, y1, x0, x1 = PLUG_TEMPLATE
+
+    def crop(im):
+        return cv2.cvtColor(_resize(im), cv2.COLOR_BGR2GRAY).astype(np.float32)[y0:y1, x0:x1]
+    a, b = crop(ref_bgr), crop(cur_bgr)
+    (dx, dy), resp = cv2.phaseCorrelate(a, b, cv2.createHanningWindow((a.shape[1], a.shape[0]), cv2.CV_32F))
+    tx, ty, ncc = plug_shift(cur_bgr, ref_bgr)
+    out = {"dx_px": round(float(dx), 2), "dy_px": round(float(dy), 2), "frame": "1024x768", "response": round(float(resp), 3),
+           "template_px": [tx, ty], "plug_ncc": round(ncc, 3)}
+    sx, sy = HELD_FRAME[0] / GOAL_SIZE[0], HELD_FRAME[1] / GOAL_SIZE[1]
+    if jac and jac.get("Jinv") and list(jac.get("pixel_frame") or HELD_FRAME) == list(HELD_FRAME):
+        d = -np.asarray(jac["Jinv"], float) @ np.array([dx * sx, dy * sy])
+        out.update(dx_mm=round(float(d[0]), 3), dy_mm=round(float(d[1]), 3), shift_mm=round(float(np.hypot(*d)), 3),
+                   mm_note="plug motion in the fingers, tool x / y: -Jinv(approach1) @ px (960x720)")
+    else:
+        out["mm_note"] = "no measured approach1 Jacobian in the 960x720 frame: px only"
+    return out
 
 
 def fingers_state(cam2_bgr):

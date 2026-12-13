@@ -54,6 +54,8 @@ ap.add_argument("--fps", type=float, default=5.0, help="idle render rate")
 ap.add_argument("--subframes", type=int, default=2)
 ap.add_argument("--no-cam2", action="store_true")
 ap.add_argument("--no-carry", action="store_true")
+ap.add_argument("--cam1-pose", default="",
+                help="cam1 pose file in the board frame (OpenCV axes); default '' = cam1 from the world yaml (calibration, current mount)")
 args = ap.parse_args()
 
 # ---------------------------------------------------------------- early status page (before Isaac starts: BB sees progress)
@@ -181,7 +183,30 @@ def add_camera(path, T_parent_cv, fx, width, height):
 # cam1: fixed, in the board frame (= /World)
 K1 = np.array(calib["cam1"]["K"], float)
 s1 = 960.0 / calib["cam1"]["size"][0]
-add_camera("/World/SimWorld/Cam1", w.T("board", "cam1"), K1[0, 0] * s1, 960, 600)
+if args.cam1_pose:
+    _c = yaml.safe_load(open(args.cam1_pose))["cam1_in_board"]
+    T_board_cam1 = mat_of(_c["xyz"], _c["quat_xyzw"])
+    log("cam1 pose: PROVISIONAL", args.cam1_pose)
+else:
+    T_board_cam1 = w.T("board", "cam1")
+    log("cam1 pose: calibration (world yaml)")
+add_camera("/World/SimWorld/Cam1", T_board_cam1, K1[0, 0] * s1, 960, 600)
+# move the post camera head of Michal's scene to the same pose (cam1 was lowered on 2026-12-12 ~20:40), so it does not block the view
+_rgb = "/World/Cell/CameraPost/Camera/RGB"
+if stage.GetPrimAtPath(_rgb):
+    _xc = UsdGeom.XformCache()
+    _T_head_rgb = np.linalg.inv(np.array(_xc.GetLocalToWorldTransform(stage.GetPrimAtPath("/World/Cell/CameraPost/Camera"))).T) @ \
+        np.array(_xc.GetLocalToWorldTransform(stage.GetPrimAtPath(_rgb))).T
+    _head = UsdGeom.Xformable(stage.GetPrimAtPath("/World/Cell/CameraPost/Camera"))
+    _head.ClearXformOpOrder()
+    _head.AddTransformOp().Set(gfm(T_board_cam1 @ CV_TO_USD @ np.linalg.inv(_T_head_rgb)))
+    log("post camera head moved to the cam1 pose")
+# what the real cameras do not see: our markers (anchors, key poses) and the post camera's own head, arm and lead
+for _p in ("/World/SimWorld/Anchors", "/World/SimWorld/KeyPoses", "/World/Cell/CameraPost/Camera", "/World/Cell/CameraPost/Arm",
+           "/World/Cell/CameraPost/Clamp", "/World/Cell/CameraPost/SignalCable"):
+    if stage.GetPrimAtPath(_p):
+        stage.GetPrimAtPath(_p).SetActive(False)  # deactivate: MakeInvisible() did not hide them in the RTX renders
+log("markers and the post camera head hidden in the renders")
 # cam2: on link6; T_flange_cam from the hand-eye calibration; rendered pinhole wide, remapped to the rational model
 he = calib["cam2"]["hand_eye"]["T_flange_cam"]
 T_l6_cam2 = mat_of(he["xyz"], he["quat_xyzw"])
@@ -195,6 +220,41 @@ und = cv2.undistortPoints(np.stack([uu.ravel(), vv.ravel()], 1).reshape(-1, 1, 2
 MAPX = (und[:, 0] * RF + RW / 2).reshape(768, 1024).astype(np.float32)
 MAPY = (und[:, 1] * RF + RH / 2).reshape(768, 1024).astype(np.float32)
 log(f"cam1 fx {K1[0, 0] * s1:.1f} px at 960x600; cam2 rational -> remap from {RW}x{RH} f={RF}")
+
+# ---------------------------------------------------------------- real SFP holder position (fit_world: 46 mm from Michal's)
+SFP_SHIFT = np.r_[np.array(w.T("board", "holder_sfp")[:2, 3]) - np.array([-0.0443, -0.0525]), 0.0]
+
+
+def shift_prim(path, d_world):
+    prim = stage.GetPrimAtPath(path)
+    if not prim:
+        return False
+    if UsdGeom.Xformable(prim).GetResetXformStack():  # its ops are in world (Michal's moving plugs)
+        d_local = np.asarray(d_world, float)
+    else:
+        par = np.array(UsdGeom.XformCache().GetLocalToWorldTransform(prim.GetParent())).T
+        d_local = np.linalg.solve(par[:3, :3], d_world)
+    op = next(o for o in UsdGeom.Xformable(prim).GetOrderedXformOps() if o.GetOpName() == "xformOp:translate")
+    v = np.array(op.Get(), float) + d_local
+    op.Set(type(op.Get())(*v))
+    return True
+
+
+for _p in ("/World/Station/Baseplate/SFPPark", "/World/Station/Baseplate/ParkedSFP"):
+    log(f"moved {_p} by {np.round(SFP_SHIFT * 1000, 1).tolist()} mm to the real holder:", shift_prim(_p, SFP_SHIFT))
+# The cable (30 rigid links on ball joints) cannot follow a 46 mm holder move or a kinematic carry without exploding and throwing
+# the plugs out of the scene (seen 2026-12-13 01:10). This sim runs without it (camera_config.disable_cable does the same) and keeps
+# the plugs kinematic: they stay in the holders until gripped and where they were released.
+_cable = stage.GetPrimAtPath("/World/Station/Cable")
+if _cable:
+    _cable.SetActive(False)
+    log("cable disabled (plugs kinematic)")
+for _p in ("/World/Station/Baseplate/ParkedSFP", "/World/Station/Baseplate/ParkedSC"):
+    if stage.GetPrimAtPath(_p):
+        UsdPhysics.RigidBodyAPI(stage.GetPrimAtPath(_p)).CreateKinematicEnabledAttr(True)
+_xc0 = UsdGeom.XformCache()
+PLUG0 = {_p: np.array(_xc0.GetLocalToWorldTransform(stage.GetPrimAtPath(_p))).T
+         for _p in ("/World/Station/Baseplate/ParkedSFP", "/World/Station/Baseplate/ParkedSC") if stage.GetPrimAtPath(_p)}
 
 # ---------------------------------------------------------------- physics (manual stepping, CPU dynamics)
 for p in stage.Traverse():
@@ -260,45 +320,84 @@ def world_of(path):
 def set_world(path, m):
     prim = stage.GetPrimAtPath(path)
     xcache.Clear()
-    parent = np.array(xcache.GetLocalToWorldTransform(prim.GetParent())).T
+    if UsdGeom.Xformable(prim).GetResetXformStack():  # !resetXformStack!: the ops are the world pose
+        parent = np.eye(4)
+    else:
+        parent = np.array(xcache.GetLocalToWorldTransform(prim.GetParent())).T
     local = np.linalg.inv(parent) @ m
     xf = UsdGeom.Xformable(prim)
     ops = {op.GetOpName(): op for op in xf.GetOrderedXformOps()}
     t, o = ops.get("xformOp:translate"), ops.get("xformOp:orient")
-    t.Set((Gf.Vec3f if t.GetPrecision() == Usd.XformOp.PrecisionFloat else Gf.Vec3d)(*local[:3, 3]))
+    if t is None or o is None or set(ops) - {"xformOp:translate", "xformOp:orient"}:
+        # e.g. the parked plugs carry translate + rotateXYZ (build_scene.py): replace by translate + orient
+        def prec(attr, default):  # reuse the precision of an attribute that already exists (Michal's plugs: orient quatf)
+            a_ = prim.GetAttribute(attr)
+            if a_ and a_.GetTypeName():
+                return UsdGeom.XformOp.PrecisionFloat if str(a_.GetTypeName()).endswith("f") else UsdGeom.XformOp.PrecisionDouble
+            return default
+        reset = xf.GetResetXformStack()
+        xf.ClearXformOpOrder()
+        xf.SetResetXformStack(reset)
+        t = xf.AddTranslateOp(prec("xformOp:translate", UsdGeom.XformOp.PrecisionDouble))
+        o = xf.AddOrientOp(prec("xformOp:orient", UsdGeom.XformOp.PrecisionDouble))
+    t.Set((Gf.Vec3f if t.GetPrecision() == UsdGeom.XformOp.PrecisionFloat else Gf.Vec3d)(*local[:3, 3]))
     x, y, z, qw = R.from_matrix(local[:3, :3]).as_quat()
-    o.Set((Gf.Quatf if o.GetPrecision() == Usd.XformOp.PrecisionFloat else Gf.Quatd)(float(qw), float(x), float(y), float(z)))
+    o.Set((Gf.Quatf if o.GetPrecision() == UsdGeom.XformOp.PrecisionFloat else Gf.Quatd)(float(qw), float(x), float(y), float(z)))
+
+
+
+
+def reset_plugs():
+    """Put both plugs back in their holders (pose at server start), release any carry, settle the physics."""
+    carry.plug, carry.width_at_grip = None, None
+    for p, m in PLUG0.items():
+        set_world(p, m)
+    step(2)
+    for p, m in PLUG0.items():
+        err = float(np.linalg.norm(world_of(p)[:3, 3] - m[:3, 3]))
+        log(f"reset {p}: {err * 1000:.2f} mm from its parked pose")
+    log("plugs reset into their holders")
+    state["resets"] = state.get("resets", 0) + 1
+    return {"reset": list(PLUG0)}
 
 
 # ---------------------------------------------------------------- plug carry
+GRIP = {"/World/Station/Baseplate/ParkedSFP": "/World/Station/Baseplate/ParkedSFP/Geometry/Grip",
+        "/World/Station/Baseplate/ParkedSC": "/World/Station/Baseplate/ParkedSC/Geometry/SC_plug_connector/Grip"}
+TCP_IN_HOUSING = np.array([0.0, 0.0, -(float(w.tcp_offset[2, 3]) - 0.0965), 1.0])  # flange->TCP minus flange->housing
+GRIP_RADIUS = 0.025  # the jaws close on a plug only when the TCP is this close to its grip point
+
+
 class Carry:
+    """A plug is taken when the jaws close (< 30 mm) with the TCP within GRIP_RADIUS of its grip point; it then follows the
+    housing rigidly until the jaws open 8 mm wider than at the grip. Released plugs stay where they are (kinematic): the cable
+    is off in this sim, reset_plugs() puts them back into the holders."""
+
     def __init__(self):
-        self.plug, self.rel = None, None
+        self.plug, self.rel, self.width_at_grip, self.last_miss = None, None, None, None
+
+    def tcp(self):
+        return (world_of(HOUSING) @ TCP_IN_HOUSING)[:3]
 
     def update(self, width):
         if args.no_carry:
             return
         H = world_of(HOUSING)
         if self.plug is None and width < 0.03:
-            best = min(PLUGS, key=lambda p: np.linalg.norm(world_of(p)[:3, 3] - H[:3, 3]))
-            d = np.linalg.norm(world_of(best)[:3, 3] - H[:3, 3])
-            if d < 0.20:  # housing origin is ~0.1 m above the fingertips
-                self.plug, self.rel = best, np.linalg.inv(H) @ world_of(best)
-                UsdPhysics.RigidBodyAPI(stage.GetPrimAtPath(best)).CreateKinematicEnabledAttr(True)
-                log(f"carry: {best} attached (housing distance {d * 1000:.0f} mm)")
-        elif self.plug is not None and width > 0.02 + 0.0:
-            if width > (self.width_at_grip or 0) + 0.008:
-                UsdPhysics.RigidBodyAPI(stage.GetPrimAtPath(self.plug)).CreateKinematicEnabledAttr(False)
-                log(f"carry: {self.plug} released")
-                self.plug = None
+            t = (H @ TCP_IN_HOUSING)[:3]
+            dist = {p: float(np.linalg.norm(world_of(g)[:3, 3] - t)) for p, g in GRIP.items() if stage.GetPrimAtPath(g)}
+            best = min(dist, key=dist.get) if dist else None
+            if best and dist[best] < GRIP_RADIUS:
+                self.plug, self.rel, self.width_at_grip = best, np.linalg.inv(H) @ world_of(best), width
+                log(f"carry: {best} gripped (TCP {dist[best] * 1000:.1f} mm from its grip point)")
+            elif best and self.last_miss != round(dist[best], 3):
+                self.last_miss = round(dist[best], 3)
+                log(f"carry: jaws closed on nothing (nearest grip point {dist[best] * 1000:.0f} mm away)")
+        elif self.plug is not None and width > self.width_at_grip + 0.008:
+            log(f"carry: {self.plug} released")
+            self.plug, self.width_at_grip = None, None
         if self.plug is not None:
             set_world(self.plug, H @ self.rel)
-        if self.plug is not None and getattr(self, "width_at_grip", None) is None:
-            self.width_at_grip = width
-        if self.plug is None:
-            self.width_at_grip = None
-
-    width_at_grip = None
 
 
 carry = Carry()
@@ -405,7 +504,7 @@ def render():
 
 # ---------------------------------------------------------------- programs
 PROG_DIR = HERE / "programs"
-state = {"q": np.array(w.home_joints), "width": 0.0, "program": None, "k": 0, "n": 0, "label": "", "collisions": [],
+state = {"udp_t": 0.0, "q": np.array(w.home_joints), "width": 0.0, "program": None, "k": 0, "n": 0, "label": "", "collisions": [],
          "stop": False, "source": "home"}
 
 
@@ -512,12 +611,25 @@ def serve_http(addr):
             if p == "/api/state":
                 body = {"joints_rad": [round(float(v), 5) for v in state["q"]], "joints_deg": [round(math.degrees(v), 2) for v in state["q"]],
                         "gripper_width_m": round(state["width"], 4), "program": state["program"], "k": state["k"], "n": state["n"],
-                        "label": state["label"], "source": state["source"], "carry": carry.plug, "collisions": state["collisions"],
+                        "label": state["label"], "source": state["source"], "carry": carry.plug, "resets": state.get("resets", 0),
+                        "plugs": {p.rsplit("/", 1)[1]: [round(float(v), 4) for v in world_of(p)[:3, 3]] for p in PLUG0},
+                        "tcp_sim": [round(float(v), 4) for v in carry.tcp()],
+                        "tcp_to_grip_mm": {pp.rsplit("/", 1)[1]: round(float(np.linalg.norm(world_of(g)[:3, 3] - carry.tcp())) * 1000, 1)
+                                           for pp, g in GRIP.items() if stage.GetPrimAtPath(g)}, "collisions": state["collisions"],
+                        "controller": "simcell (5561)" if time.time() - state["udp_t"] < 120 else ("program" if state["program"] else "idle"),
                         "tcp_base": [round(float(v), 4) for v in (fk_flange(state["q"]) @ w.tcp_offset)[:3, 3]]}
                 return self.send(200, "application/json", json.dumps(body).encode())
             if p == "/api/programs":
                 return self.send(200, "application/json", json.dumps(sorted(f.stem for f in PROG_DIR.glob("*.json"))).encode())
+            if p == "/api/reset_plug":
+                queue.append(("__reset__", ""))
+                return self.send(200, "application/json", b'{"queued": "reset_plug"}')
             if p == "/api/run":
+                busy_s = time.time() - state["udp_t"]
+                if busy_s < 120 and q.get("force", ["0"])[0] != "1":
+                    return self.send(409, "application/json", json.dumps({
+                        "error": f"SimCell (port 5561) is driving the arm ({busy_s:.0f} s ago): one controller at a time; "
+                                 "add force=1 only when the SimCell client is stopped"}).encode())
                 name = q.get("program", [""])[0]
                 f = PROG_DIR / f"{pathlib.Path(name).name}.json"
                 if not f.exists():
@@ -559,6 +671,7 @@ class Inbox:
                 if m.get("leader") is not None and len(m["leader"]) >= 6:
                     state["q"] = np.array(m["leader"][:6], float)
                     state["source"] = "simcell"
+                    state["udp_t"] = time.time()
                     self.new = True
                 if m.get("gripper") is not None:
                     state["width"] = float(m["gripper"])
@@ -595,7 +708,17 @@ try:
     next_render = 0.0
     while app.is_running():
         if queue:
-            play(*queue.pop(0))
+            try:
+                job = queue.pop(0)
+                if job[0] == "__reset__":
+                    reset_plugs()
+                    continue
+                play(*job)
+            except Exception:  # noqa: BLE001  # a failed program must not take the server down
+                import traceback
+                traceback.print_exc()
+                sys.stdout.flush()
+                state.update(program=None, label="program failed: see sim_server.log")
             continue
         inbox.poll()
         now = time.time()
