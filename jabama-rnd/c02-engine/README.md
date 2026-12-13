@@ -71,8 +71,12 @@ each segment), jam watch and contact stops in rounds / insert_stage, pedal STOP 
 program from the teach with `code/vision/retarget/sc_program.py from-teach`).
 
 ## Tests
-`smoke_test.sh`: gate suites must pass; test_adaptive / test_insert_stage are reported against `known_red.txt` (red at source sha 6ffcadd
-too: the fake cell's grip width no longer matches the per-backend grip window of plug_profile.py, a test-fixture issue).
+`smoke_test.sh` (offline). Result at this commit, 2026-12-13, python 3.12 venv:
+- dry-run of one full adaptive round with the Port A insert on world-1020 (FakeCell, sim goal frames): ROUND 1 OK.
+- test_adaptive + test_insert_stage: 89 passed, 58 failed, all 58 listed in `known_red.txt` (they fail at the source sha 6ffcadd too;
+  most assert `after_grasp: width ...`, which points at the per-backend grip window of plug_profile.py vs the test fake cell - not yet fixed).
+- gate suites (guard, board_ref, simgate, cosmos_check, op_check, sc_program): 121 passed, 22 failed in this trimmed layout
+  (guard and board_ref tests read programs that were left out; op_check tests not yet checked). Treat the kit as not fully test-green.
 
 ## Left out
 Fusion networks (team code, reuse pending Kosma's and Michal's OK), trajplan search, board_find, recover/teach utilities not on the path,
