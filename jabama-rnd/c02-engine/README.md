@@ -57,7 +57,7 @@ each segment), jam watch and contact stops in rounds / insert_stage, pedal STOP 
 - Real (new board, 12:40-12:52): standoff look, stepped descent and grasp (30.5 mm held), pull and carry through the vias. Port A: missed (CAD port).
 - Sim (Isaac Sim, station-now scene): Port A insert 22.01 / 21.78 mm, port aim 0.03 mm, seat 36.7 N, release and leave clear (I2, M4c).
 
-## Best runs (runs/, metadata + key frames)
+## Best runs (RUNS-INDEX.md (,) metadata + key frames)
 | run | what it showed | code sha | replay |
 |---|---|---|---|
 | 2026-12-12-21-replay-run5 | taught pull-out + Port A insert, OLD board (will not hit Port A on the current board) | 339fd87 | `python code/cell/tools/replay.py programs/pullplace-reference --speed 0.15 --lin-speed 0.01 --force-limit 1000000 --force-jump 0` (program not in this kit: experiments/cell04/programs/pullplace-reference on jabama-rnd) |
