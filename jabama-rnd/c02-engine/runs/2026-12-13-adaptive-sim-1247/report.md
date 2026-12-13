@@ -1,0 +1,98 @@
+## Round 1: SUCCESS (all operations proceed)
+
+- estimator goal_image (ref taught, Jacobian measured)
+- prior before: n 0, start (+0.00, +0.00, +0.00) mm yaw +0.00 deg
+- op before_round: proceed (builtin+op_check)
+- op approach_descent: reached (builtin)
+- op after_approach: proceed (builtin+op_check)
+- op after_grasp: proceed (builtin)
+- op still_S1: logged (builtin)
+- op still_S2: logged (builtin)
+- op still_S2: logged (builtin)
+- op after_grasp_pull: proceed (builtin+op_check)
+- op before_insert: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op still_S7: logged (builtin)
+- op after_insert: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op insert_step: proceed (builtin)
+- op still_S8: logged (builtin)
+- op after_release: proceed (builtin)
+- applied total correction: (+0.00, +0.00, +0.00) mm yaw -0.00 deg; C1 samples 0
+- still S1 approach1_closed: ok (1 grab(s)); width 11.9 mm, current [0.466, 1.476, 0.739, 0.249, 0.43, 0.1]
+- still S2 pull_out: ok (1 grab(s)); width 11.9 mm, current [0.3, 1.342, 0.731, 0.15, 0.407, 0.1]
+- still S2 lift_up: ok (1 grab(s)); width 11.9 mm, current [0.3, 1.245, 1.201, 0.156, 0.665, 0.1]
+- still S7 P1_inserted: ok (1 grab(s)); width 11.9 mm, current [0.772, 2.763, 1.593, 0.758, 1.787, 0.1]
+- still S8 P1_released: ok (1 grab(s)); width 25.0 mm, current [0.3, 1.877, 0.978, 0.494, 1.015, 0.1]
+- held plug S2_pull_out vs S1: lateral -0.04 mm, slip +0.28 mm (toward the flange +), entered True
+- held plug S2_lift_up vs S1: lateral +0.10 mm, slip +0.14 mm (toward the flange +), entered True
+- INSERT stage (KIT-ADR-008 am.14): look pose lin_pre_insert, axis taught; taught insert axis vs pull mirror 37.3 deg apart (tool frame [-0.055, 0.903, 0.426] vs [0.041, 0.467, 0.883]), taught depth 21.8 mm; result: inserted on try 1
+  - load signal: current (A), at the gate [0.3, 1.608, 1.036, 0.427, 0.694, 0.1]
+  - try 1 (12:52:31): inserted and released
+    - port look 0: x_mm -0.03 ok, y_mm +0.04 ok, z_mm n/a, yaw_deg +0.01 ok, tilt_deg n/a; misfit 0.086; ready True at total (+0.00, +0.00, +0.00) mm yaw +0.00 deg
+    - plan: 81 transfer + 23 insert steps, depth 21.78 mm
+    - load baseline (free space, current): [0.3, 0.3, 0.3, 0.3, 0.3, 0.3]
+    - insert insert->lin_insert_final 1/12: proceed short -0.016 mm, tcp err 0.022 mm, joint err 0.0 deg, effort peak [0.0, 0.0, 0.0, 0.001, 0.001, 0.0], cam2 None
+    - insert insert->lin_insert_final 2/12: proceed short -0.016 mm, tcp err 0.022 mm, joint err 0.0 deg, effort peak [0.0, 0.001, 0.0, 0.002, 0.002, 0.0], cam2 None
+    - insert insert->lin_insert_final 3/12: proceed short -0.016 mm, tcp err 0.023 mm, joint err 0.0 deg, effort peak [0.0, 0.0, 0.0, 0.001, 0.002, 0.0], cam2 None
+    - insert insert->lin_insert_final 4/12: proceed short -0.016 mm, tcp err 0.023 mm, joint err 0.0 deg, effort peak [0.0, 0.0, 0.001, 0.001, 0.001, 0.0], cam2 None
+    - insert insert->lin_insert_final 5/12: proceed short -0.016 mm, tcp err 0.023 mm, joint err 0.0 deg, effort peak [0.0, 0.001, 0.0, 0.002, 0.002, 0.0], cam2 None
+    - insert insert->lin_insert_final 6/12: proceed short -0.016 mm, tcp err 0.023 mm, joint err 0.0 deg, effort peak [0.0, 0.0, 0.0, 0.001, 0.002, 0.0], cam2 None
+    - insert insert->lin_insert_final 7/12: proceed short -0.016 mm, tcp err 0.023 mm, joint err 0.0 deg, effort peak [0.0, 0.001, 0.0, 0.001, 0.001, 0.0], cam2 None
+    - insert insert->lin_insert_final 8/12: proceed short -0.016 mm, tcp err 0.023 mm, joint err 0.0 deg, effort peak [0.0, 0.0, 0.0, 0.002, 0.002, 0.0], cam2 None
+    - insert insert->lin_insert_final 9/12: proceed short -0.016 mm, tcp err 0.023 mm, joint err 0.0 deg, effort peak [0.0, 0.0, 0.0, 0.001, 0.002, 0.0], cam2 None
+    - insert insert->lin_insert_final 10/12: proceed short -0.016 mm, tcp err 0.023 mm, joint err 0.0 deg, effort peak [0.0, 0.001, 0.0, 0.001, 0.002, 0.0], cam2 None
+    - insert insert->lin_insert_final 11/12: proceed short -0.016 mm, tcp err 0.023 mm, joint err 0.0 deg, effort peak [0.0, 0.0, 0.001, 0.002, 0.001, 0.0], cam2 None
+    - insert insert->lin_insert_final 12/12: proceed short -0.016 mm, tcp err 0.023 mm, joint err 0.0 deg, effort peak [0.0, 0.001, 0.0, 0.001, 0.002, 0.0], cam2 None
+    - insert lin_insert_final->lin_insert_deep 1/11: proceed short -0.004 mm, tcp err 0.009 mm, joint err 0.0 deg, effort peak [0.0, 0.001, 0.001, 0.002, 0.0, 0.0], cam2 {'dx_px': 7.26, 'dy_px': -18.4, 'conf': 0.745}
+    - insert lin_insert_final->lin_insert_deep 2/11: proceed short -0.004 mm, tcp err 0.009 mm, joint err 0.0 deg, effort peak [0.0, 0.0, 0.001, 0.001, 0.001, 0.0], cam2 {'dx_px': 7.57, 'dy_px': -17.48, 'conf': 0.748}
+    - insert lin_insert_final->lin_insert_deep 3/11: proceed short -0.004 mm, tcp err 0.009 mm, joint err 0.0 deg, effort peak [0.0, 0.0, 0.001, 0.001, 0.0, 0.0], cam2 {'dx_px': 7.34, 'dy_px': -15.13, 'conf': 0.751}
+    - insert lin_insert_final->lin_insert_deep 4/11: proceed short -0.004 mm, tcp err 0.009 mm, joint err 0.0 deg, effort peak [0.0, 0.001, 0.001, 0.002, 0.0, 0.0], cam2 {'dx_px': 7.33, 'dy_px': -13.31, 'conf': 0.755}
+    - insert lin_insert_final->lin_insert_deep 5/11: proceed short -0.004 mm, tcp err 0.009 mm, joint err 0.0 deg, effort peak [0.0, 0.0, 0.001, 0.001, 0.001, 0.0], cam2 {'dx_px': 7.22, 'dy_px': -11.18, 'conf': 0.758}
+    - insert lin_insert_final->lin_insert_deep 6/11: proceed short -0.004 mm, tcp err 0.009 mm, joint err 0.0 deg, effort peak [0.0, 0.0, 0.001, 0.002, 0.0, 0.0], cam2 {'dx_px': 7.11, 'dy_px': -8.85, 'conf': 0.756}
+    - insert lin_insert_final->lin_insert_deep 7/11: proceed short -0.004 mm, tcp err 0.009 mm, joint err 0.0 deg, effort peak [0.0, 0.0, 0.001, 0.001, 0.0, 0.0], cam2 {'dx_px': 6.87, 'dy_px': -5.85, 'conf': 0.759}
+    - insert lin_insert_final->lin_insert_deep 8/11: proceed short -0.004 mm, tcp err 0.009 mm, joint err 0.0 deg, effort peak [0.0, 0.001, 0.0, 0.001, 0.001, 0.0], cam2 {'dx_px': 7.13, 'dy_px': -4.82, 'conf': 0.759}
+    - insert lin_insert_final->lin_insert_deep 9/11: proceed short -0.004 mm, tcp err 0.009 mm, joint err 0.0 deg, effort peak [0.094, 0.173, 0.122, 0.055, 0.154, 0.0], cam2 {'dx_px': 7.44, 'dy_px': -3.76, 'conf': 0.758}
+    - insert lin_insert_final->lin_insert_deep 10/11: proceed short -0.004 mm, tcp err 0.009 mm, joint err 0.0 deg, effort peak [0.19, 0.355, 0.25, 0.113, 0.315, 0.0], cam2 {'dx_px': 8.11, 'dy_px': -3.16, 'conf': 0.752}
+    - insert lin_insert_final->lin_insert_deep 11/11: proceed short -0.004 mm, tcp err 0.009 mm, joint err 0.0 deg, effort peak [0.189, 0.356, 0.251, 0.113, 0.316, 0.0], cam2 {'dx_px': 8.03, 'dy_px': -0.82, 'conf': 0.75}
+    - verify: inserted True; depth 22.01 / 21.78 mm, TCP dev 0.329 mm, grip True (11.9 mm), effort peak [0.19, 0.356, 0.251, 0.113, 0.316, 0.0], cam2 vs taught deep {'ref': './code/vision/autorun/refs/sim/goals/pullplace-reference/lin_insert_deep_cam2.jpg', 'dx_px': 8.1, 'dy_px': -1.5, 'rot_deg': -0.74, 'conf': 0.75}, cam1 {'compared': False, 'reason': "no today's cam1 reference inserted_cam1.jpg (the teach-run cam1 predates the cam1 move)", 'candidate': './_tasks/2026-12-12-c03-kitting/01-cell-grasp/part-1/runs/2026-12-13-adaptive-sim-1247/cam1/r1_S7_P1_inserted.jpg'}
+    - release: {'width_mm': 25.0, 'grip_detected': False, 'cam2_vs_taught_retreat_up': None, 'cam1': {'compared': True, 'mean_abs_diff': 0.52, 'ref': './local-only/vision/port_refs/sim/released_cam1.jpg'}, 'cam1_ref_saved': None}
+    - learn: port prior updated
+- moves: 218, max joint error 0.000 deg
+

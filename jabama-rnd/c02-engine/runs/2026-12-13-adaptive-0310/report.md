@@ -1,0 +1,37 @@
+## Round 1: SUCCESS (all operations proceed)
+
+- estimator goal_image (ref taught, Jacobian measured)
+- prior before: n 0, start (+0.00, +0.00, +0.00) mm yaw +0.00 deg
+- look 0: residual (-1.41, +0.28, +0.00) mm yaw -0.40 deg at commanded total (+0.00, +0.00, +0.00) mm yaw +0.00 deg
+- look 1: residual (+0.00, -0.03, +0.00) mm yaw -0.31 deg at commanded total (-1.41, +0.28, +0.00) mm yaw +0.00 deg
+- correction: step (-1.41, +0.28, +0.00) mm yaw +0.00 deg -> total (-1.41, +0.28, +0.00) mm yaw +0.00 deg
+- op before_round: proceed (builtin+op_check)
+- op after_approach: proceed (builtin+op_check)
+- op after_grasp: proceed (builtin)
+- op still_S1: logged (builtin)
+- op still_S2: logged (builtin)
+- op still_S2: logged (builtin)
+- op after_grasp_pull: proceed (builtin+op_check)
+- op putback_align: proceed (builtin)
+- op still_S3: logged (builtin)
+- op putback_jam: no jam (builtin)
+- op putback_seat: proceed (builtin)
+- op still_S4: logged (builtin)
+- op still_S5: logged (builtin)
+- op still_S6: logged (builtin)
+- op putback_release: proceed (builtin)
+- op after_put_back: proceed (builtin+op_check)
+- applied total correction: (-1.41, +0.28, +0.00) mm yaw -0.00 deg; C1 samples 2
+- still S1 approach1_closed: ok (1 grab(s)); width 12.2 mm, current [-0.17, 2.767, -1.467, -0.14, -0.05, 0.07]
+- still S2 pull_out: ok (1 grab(s)); width 12.09 mm, current [-0.05, 2.727, -1.11, -0.08, -0.06, -0.195]
+- still S2 lift_up: ok (1 grab(s)); width 12.08 mm, current [0.108, 2.6, -1.597, -0.153, -0.08, -0.1]
+- still S3 seat_closed_t1: ok (1 grab(s)); width 11.63 mm, current [0.09, 2.6, -1.43, 0.013, -0.21, -0.11]
+- still S4 seat_open: ok (1 grab(s)); width 100.0 mm, current [-0.155, 3.01, -1.322, 0.08, -0.07, -0.05]
+- still S5 seat_open_3s: ok (1 grab(s)); width 99.99 mm, current [-0.04, 2.82, -1.38, -0.002, -0.05, -0.05]
+- still S6 after_leave: ok (1 grab(s)); width 100.0 mm, current [0.135, 3.11, -1.31, -0.03, 0.01, 0.11]
+- held plug S2_pull_out vs S1: (-0.72, +0.06) px = (+0.69, -0.04) mm
+- held plug S2_lift_up vs S1: (-0.76, -0.27) px = (+0.74, +0.14) mm
+- seat 1: TCP dev 0.069 mm; jam False []; held plug (-1.03, +51.25) px = (+0.71, -29.83) mm
+- plug offset in the gripper NOT measured by the alignment (no held-plug reference cam2_pull_out_aligned.jpg): it registers the scene only; the S1 -> S3 held-plug shift below is the measurement of the plug in the fingers
+- moves: 12, max joint error 0.008 deg
+
